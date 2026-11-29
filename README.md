@@ -31,6 +31,7 @@ Open your Render `https://…onrender.com` URL in Chrome → ⋮ menu → **Inst
 `node server.js` then open http://localhost:3000, or use the standalone exe/launcher (see `desktop/`).
 
 ## Env vars
+Exits: no trade takes profit at a price target by default. The AI Lab trails its stop at the entry stop distance (time exits stay: 15:15 for India, 48 bars for crypto) and the paper books end trades on their stop or exit signal. EXIT_TARGETS=on (paper books) and LAB_TARGETS=on (AI Lab) restore the targets. F&O option structures keep their take-profit levels (their payoff is capped).
 FNO_UNDERLYINGS (default NIFTY,BANKNIFTY), START_BALANCE_FNO (default 50000; note that in a replay ₹50,000 rejected almost every F&O trade, and a Nifty futures lot needs about ₹5,00,000). Defaults apply to new or reset accounts; FRESH_START=off disables the one-time fresh start, INSTOCKS / GSTOCKS (comma lists of tickers), START_BALANCE_INSTOCKS (100000), START_BALANCE_GSTOCKS (1000), STOCKS_POLL_MS (300000), FORCE_EVAL=1 (testing only).
 LIVE_WARM=on copies practice learning into the live bots (default off: after a full replay the learner had every trend arm in 'shadow', so a warm-started live bot sat in cash). NSE_POLL_MS (default 30000). FORCE_MARKET_OPEN=1 is for testing only.
 PORT, ADMIN_TOKEN, DATA_DIR, UPSTASH_REDIS_REST_URL/TOKEN, SELF_URL, SLOTS, CRYPTO_FEED, GRANULARITY, POLL_MS, PRACTICE_BARS_PER_POLL, START_BALANCE_INDIA (100000), START_BALANCE_CRYPTO (500), START_BALANCE_MACRO (500), LAB_START_INR (50000), LAB_START_USD (500), LEARNING.

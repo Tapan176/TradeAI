@@ -115,6 +115,8 @@ const rnd = o => { const q = {}; Object.keys(o).forEach(k => { q[k] = typeof o[k
 
 /* ---------- run ---------- */
 const EXITS = [[1, 1.5, 0], [1, 2.5, 0], [1, 4, 0], [1.5, 1.5, 0], [1.5, 2.5, 0], [1.5, 4, 0], [2.5, 1.5, 0], [2.5, 2.5, 0], [2.5, 4, 0], [2, 0, 2], [3, 0, 3]];   // [stop ATR, target ATR (0 = none), trail ATR (0 = none)]
+const LIVE_EXIT = P.CFG.targets ? [1.5, 2.5, 0] : [1.5, 0, 1.5];   // what the lab bots do now
+if (!EXITS.some(e => e.join() === LIVE_EXIT.join())) EXITS.push(LIVE_EXIT);
 const STRATS = ['rule', 'rule_f', 'donch', 'rsi2', 'orb'];
 async function loadSeries(book, days) {
   if (st.data[book] && Date.now() - st.dataAt < 3 * 3600e3) return st.data[book];
@@ -146,7 +148,7 @@ async function runBook(book, days) {
   /* cost anatomy at the live setting (1.5 ATR stop) */
   const rt = 2 * (FEE[book] + SLIP[book]) / 1e4, anatomy = {};
   prepped.forEach(p => { const a = p.sr.atr, cs = p.sr.cs, xs = []; for (let i = 100; i < cs.length; i += 3) if (Number.isFinite(a[i])) xs.push(1.5 * a[i] / cs[i].c); xs.sort((x, y) => x - y); const med = xs[xs.length >> 1] || 0; (anatomy[p.tf] = anatomy[p.tf] || []).push(med); });
-  const costAnatomy = {}; Object.keys(anatomy).forEach(tf => { const m = anatomy[tf].reduce((s, x) => s + x, 0) / anatomy[tf].length; costAnatomy[tfn(+tf)] = { stopPct: r3(m * 100), roundTripBps: r2(rt * 1e4), costInR: r3(rt / m), breakEvenHitRate_at_RR1_67: r3((1 + rt / m) / (1 + 2.5 / 1.5)) }; });
+  const costAnatomy = {}; Object.keys(anatomy).forEach(tf => { const m = anatomy[tf].reduce((s, x) => s + x, 0) / anatomy[tf].length; costAnatomy[tfn(+tf)] = { stopPct: r3(m * 100), roundTripBps: r2(rt * 1e4), costInR: r3(rt / m), breakEvenHitRate_at_RR1_67: P.CFG.targets ? r3((1 + rt / m) / (1 + 2.5 / 1.5)) : null }; });
   let done = 0; const total = STRATS.length * tfs.length;
   for (const strat of STRATS) for (const tf of tfs) {
     st.progress = book + ' ' + strat + ' ' + tfn(tf) + ' (' + (++done) + '/' + total + ')'; await tick();
@@ -170,7 +172,7 @@ async function runBook(book, days) {
     if (vals.length) nullR.push({ tf: tfn(tf), stop: stopA, tgt: tgtA, trail: trailA, expR: vals.reduce((s, x) => s + x, 0) / vals.length });
   }
   const find = id => variants.find(v => v.id === id);
-  const live = find('rule|15m|1.5/2.5|h48|both|g0|live'), liveNull = nullR.find(x => x.tf === '15m' && x.stop === 1.5 && x.tgt === 2.5);
+  const [ls, lt, ltr] = LIVE_EXIT, live = find('rule|15m|' + ls + '/' + (ltr ? 'trail' + ltr : lt) + '|h48|both|g0|live'), liveNull = nullR.find(x => x.tf === '15m' && x.stop === ls && x.tgt === lt && x.trail === ltr);
   /* walk-forward selection: pick by in-sample expectancy (n>=25), judge on the untouched tail */
   const elig = variants.filter(v => v.isN >= 25 && v.oosN >= 8), byIS = elig.slice().sort((a, b) => b.isExp - a.isExp), top = byIS.slice(0, 10), oosVals = elig.map(v => v.oosExp).sort((a, b) => a - b);
   const median = a => a.length ? a[a.length >> 1] : null, gateOn = elig.filter(v => v.gate), gateOff = elig.filter(v => !v.gate);
@@ -183,7 +185,7 @@ async function runBook(book, days) {
     .filter(v => { const k = [v.strat, v.tf, v.stop, v.tgt, v.trail, v.hold, v.sides, v.isN, v.oosN, v.isExp, v.oosExp].join('|'); if (seenW.has(k)) return false; seenW.add(k); return true; }).slice(0, 10).map(v => Object.assign(v, { defl: v.oosT >= tDefl }));   // variants that behave identically (a gate or window that never changed a trade) are listed once
   const res = {
     book, syms: meta.syms, split: tSplit, variantsTested: variants.length, costAnatomy,
-    live: live ? rnd(live) : null, liveNullExpR: liveNull ? r3(liveNull.expR) : null,
+    live: live ? rnd(live) : null, liveExit: P.CFG.targets ? '1.5/2.5 ATR' : '1.5 ATR trailing stop', liveNullExpR: liveNull ? r3(liveNull.expR) : null,
     walkForward: { selectedByInSample: top.map(rnd), medianOosExpR: r3(median(oosVals)), shareOosPositive: r3(oosVals.filter(x => x > 0).length / Math.max(1, oosVals.length)), eligible: elig.length, gateOnMedianOos: r3(median(gateOn.map(v => v.oosExp).sort((a, b) => a - b))), gateOffMedianOos: r3(median(gateOff.map(v => v.oosExp).sort((a, b) => a - b))), meanCostR_gateOff: r3(avg(gateOff.map(v => v.costR))), meanCostR_gateOn: r3(avg(gateOn.map(v => v.costR))) },
     byStrat, nullBaseline: nullR.map(rnd), winners: winners.map(rnd), tDeflated: tDefl, survivors: winners.filter(v => v.defl).length, worstLive: variants.filter(v => v.n >= 25).sort((a, b) => a.expR - b.expR).slice(0, 5).map(rnd)
   };
@@ -195,7 +197,7 @@ function verdict(R) {
   ['IN', 'CRYPTO'].forEach(b => {
     const r = R.books[b]; if (!r || r.error) { L.push(b + ': no data (' + (r && r.error) + ')'); return; }
     const c = r.costAnatomy['15m'], lv = r.live;
-    if (c) L.push(b + ' costs: round trip ' + c.roundTripBps + ' bps vs a 1.5-ATR stop of ~' + c.stopPct + '% on 15m bars, so costs take ' + c.costInR + 'R of every trade; at 2.5/1.5 reward:risk you need a ' + Math.round(c.breakEvenHitRate_at_RR1_67 * 100) + '% hit rate just to break even.');
+    if (c) L.push(b + ' costs: round trip ' + c.roundTripBps + ' bps vs a 1.5-ATR stop of ~' + c.stopPct + '% on 15m bars, so costs take ' + c.costInR + 'R of every trade' + (P.CFG.targets ? '; at 2.5/1.5 reward:risk you need a ' + Math.round(c.breakEvenHitRate_at_RR1_67 * 100) + '% hit rate just to break even.' : '.'));
     if (lv) L.push(b + ' live rule on 15m (' + lv.n + ' trades): hit ' + Math.round(lv.hit * 100) + '%, expectancy ' + lv.expR + 'R net of costs' + (r.liveNullExpR != null ? ' vs ' + r.liveNullExpR + 'R for random entries with the same exits' : '') + (lv.expR <= (r.liveNullExpR == null ? 0 : r.liveNullExpR) ? ' — no entry edge over random.' : ' — better than random.'));
     L.push(b + ' walk-forward: median variant is ' + r.walkForward.medianOosExpR + 'R out of sample, ' + Math.round(r.walkForward.shareOosPositive * 100) + '% of variants positive; cost gate (skip when cost > 0.2R) median ' + r.walkForward.gateOnMedianOos + 'R vs ' + r.walkForward.gateOffMedianOos + 'R without.');
     L.push(b + ' multiple-testing check: with ' + r.variantsTested + ' variants tried, pure luck is expected to produce a best t-stat near ' + r.tDeflated + '; ' + (r.survivors ? r.survivors + ' candidate(s) clear that bar.' : 'no candidate clears that bar, so none can be called a real edge yet.'));

@@ -33,6 +33,7 @@ const UA = { 'User-Agent': 'Mozilla/5.0 paperbot/3.0', Accept: 'application/json
 
 const IN_SYMS = { NIFTYBEES: 'NIFTYBEES.NS', JUNIORBEES: 'JUNIORBEES.NS', BANKBEES: 'BANKBEES.NS', ITBEES: 'ITBEES.NS', PSUBNKBEES: 'PSUBNKBEES.NS', GOLDBEES: 'GOLDBEES.NS' };
 const CRYPTO = ['BTC-USD', 'ETH-USD', 'SOL-USD'];
+const NO_TARGET = process.env.EXIT_TARGETS !== 'on';   // paper books take no profit at a price target (trades end on the stop or the exit signal); EXIT_TARGETS=on restores targets
 const CF = require('./lab/cryptofeeds.js');
 const KRAKEN = { 'BTC-USD': 'XBTUSD', 'ETH-USD': 'ETHUSD', 'SOL-USD': 'SOLUSD' };
 const NSE_HDR = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36', Accept: 'application/json, text/plain, */*', 'Accept-Language': 'en-US,en;q=0.9' };
@@ -450,6 +451,7 @@ async function loop(sl) {
   try {
     if (!sl.bot) { await def.init(sl, false); if (!sl.bot) return; }
     if (await freshStart(sl.name)) vaultStates('Fresh start ' + sl.name).catch(() => {});
+    if (sl.bot && sl.name !== 'fno') sl.bot.state.cfg.noTarget = NO_TARGET;   // applies to saved accounts and their open trades too
     if (!sl.paused) await def.tick(sl);
   } catch (e) {
     sl.failStreak++; console.error(sl.name, e.message);
@@ -594,7 +596,7 @@ function slotPositions() {
     try {
       if (n === 'fno') {
         out.positions = s.bot.snapshot({ candles: 1, trades: 1, logs: 1 }).positions.map(p => ({ id: p.id, symbol: p.symbol, name: p.symbol, und: p.und, side: p.dir > 0 ? 'LONG' : p.dir < 0 ? 'SHORT' : 'NEUTRAL', strategy: p.strategy || null, qty: p.lots, lotSize: p.lotSize,
-          entry: p.entry, price: p.price, noTarget: false, stop: p.stop != null ? p.stop : null, tp: p.tp != null ? p.tp : null, pnl: p.pnl, pnlPct: p.pnlPct, openTs: p.openTs || null, margin: p.margin, structure: p.structure, legsText: p.legs }));
+          entry: p.entry, price: p.price, noTarget: p.tp == null, stop: p.stop != null ? p.stop : null, tp: p.tp != null ? p.tp : null, pnl: p.pnl, pnlPct: p.pnlPct, openTs: p.openTs || null, margin: p.margin, structure: p.structure, legsText: p.legs }));
         S.positions.forEach(q => { const o = out.positions.find(x => x.id === q.id); if (o) { o.why = q.why || null; o.risk = q.riskUnit > 0 ? q.riskUnit * q.lot * q.lots : null; } });
         return out;
       }
@@ -633,7 +635,7 @@ function ledger() {
       open.push(Object.assign(base(p), { noTarget: !!p.noTarget, stop0: p.stop0 != null ? p.stop0 : null, vote: p.vote != null ? p.vote : null, cantExit: blocked, priceAge: age, name: p.name, side: p.side, qty: p.qty, lotSize: p.lotSize || null, entry: p.entry, price: p.price, notional: cost != null ? cost : (p.margin != null ? p.margin : null), margin: p.margin != null ? p.margin : null,
         stop: p.stop, target: p.tp, pnl: p.pnl, pnlPct: p.pnlPct, risk, r: risk && p.pnl != null ? p.pnl / risk : null, fees: q.entryFee != null ? q.entryFee : null, openTs: p.openTs, why: q.why || null, conf: q.conf != null ? q.conf : null, regime: q.ctx && q.ctx.trend ? q.ctx.trend : null, legsText: p.legsText || null })); });
     (S.trades || []).slice(-100).forEach(t => {
-      closed.push(Object.assign(base(t), { noTarget: t.stop != null && t.tp != null && t.tp - t.entry >= 10 * (t.entry - t.stop), name: t.symbol, side: t.dir || 'LONG', qty: t.qty, lotSize: t.lotSize || null, entry: t.entry, exit: t.exit, notional: t.qty && t.entry && !t.lotSize ? t.qty * t.entry : null, stop: t.stop != null ? t.stop : null, target: t.tp != null ? t.tp : null,
+      closed.push(Object.assign(base(t), { noTarget: t.tp === null || (t.stop != null && t.tp != null && t.tp - t.entry >= 10 * (t.entry - t.stop)), name: t.symbol, side: t.dir || 'LONG', qty: t.qty, lotSize: t.lotSize || null, entry: t.entry, exit: t.exit, notional: t.qty && t.entry && !t.lotSize ? t.qty * t.entry : null, stop: t.stop != null ? t.stop : null, target: t.tp != null ? t.tp : null,
         pnl: t.pnl, pnlPct: t.pnlPct, r: t.r, fees: t.fees, risk: t.riskAmt != null ? t.riskAmt : t.r ? Math.abs(t.pnl / t.r) : null, openTs: t.openTs || null, closeTs: t.closeTs || null, why: t.why || null, conf: t.conf != null ? t.conf : null, exitReason: t.reason, held: t.held, regime: t.arm ? String(t.arm).split('|')[1] || null : null,
         legs: t.legs && (t.legs.length > 1 || t.lotSize) ? t.legs : null }));
     });
@@ -711,7 +713,7 @@ const server = http.createServer(async (req, res) => {
         cands.sort((x, y) => y[1] - x[1]); const c = cands[0]; types.add(c[0]);
         const base0 = id.split('-')[0], expr = (base0 === 'NIFTY_50' ? 'Idea: NIFTY futures long or bull call spread' : base0 === 'NIFTY_BANK' ? 'Idea: BANKNIFTY futures long or bull call spread' : '');
         rows.push({ slot: name, label: LBL[name], symbol: id.replace(/_/g, ' '), cur: CUR[name], price: a.price, setup: c[0], score: +c[1].toFixed(3), vote: a.vote, lib: a.lib == null ? null : a.lib, trend: a.trend, rsi: a.rsi, atrPct: a.atrPct,
-          stop: a.atr ? a.price - 3 * a.atr : null, target: a.atr ? a.price + 6 * a.atr : null, why: c[2] + ' (display stop 3×ATR, target 6×ATR)', expr });
+          stop: a.atr ? a.price - 3 * a.atr : null, target: null, why: c[2] + ' (display stop 3×ATR)', expr });
       }
     }
     rows.sort((x, y) => y.score - x.score);

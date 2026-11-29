@@ -6,7 +6,8 @@ const E = process.env, N = (k, d) => (E[k] != null && E[k] !== '' && isFinite(+E
 const CFG = {
   riskPct: N('LAB_RISK_PCT', 0.5) / 100, maxPos: N('LAB_MAX_POS', 3), maxNotional: N('LAB_MAX_NOTIONAL', 1.0),
   start: { IN: N('LAB_START_INR', 50000), CRYPTO: N('LAB_START_USD', 500) },
-  feeBps: { IN: N('LAB_FEE_BPS_IN', 4), CRYPTO: N('LAB_FEE_BPS_CRYPTO', 5) }, slipBps: { IN: N('LAB_SLIP_BPS_IN', 2), CRYPTO: N('LAB_SLIP_BPS_CRYPTO', 3) }
+  feeBps: { IN: N('LAB_FEE_BPS_IN', 4), CRYPTO: N('LAB_FEE_BPS_CRYPTO', 5) }, slipBps: { IN: N('LAB_SLIP_BPS_IN', 2), CRYPTO: N('LAB_SLIP_BPS_CRYPTO', 3) },
+  targets: E.LAB_TARGETS === 'on'   // off: no profit target; the stop trails the best price at the entry stop distance. LAB_TARGETS=on restores fixed target + fixed stop
 };
 const DEF = { riskPct: CFG.riskPct, maxPos: CFG.maxPos, maxNotional: CFG.maxNotional, start: Object.assign({}, CFG.start) };   // env/code defaults, kept so edits can be reset
 const LIMITS = { riskPct: [0.05, 5], maxNotional: [0.05, 5], maxPos: [1, 10], startIN: [1000, 1e8], startCRYPTO: [10, 1e7] };   // riskPct in percent
@@ -43,7 +44,7 @@ function open(bot, a) {   // a: {sym, meta:{book}, side, price, stopDist, target
   const slip = CFG.slipBps[book] / 1e4, fill = a.price * (1 + a.side * slip);
   let qty = (eq * CFG.riskPct * sizeMult) / a.stopDist; const cap = (eq * CFG.maxNotional) / fill; if (qty > cap) qty = cap; if (!(qty > 0)) return null;
   const feeIn = qty * fill * CFG.feeBps[book] / 1e4, p = {
-    id: bot.id + '-' + (++bot.seq), bot: bot.id, sym: a.sym, name: a.meta.name, book, cur: cur[book], side: a.side, qty, entry: fill, stop: fill - a.side * a.stopDist, target: a.targetDist > 0 ? fill + a.side * a.targetDist : null,
+    id: bot.id + '-' + (++bot.seq), bot: bot.id, sym: a.sym, name: a.meta.name, book, cur: cur[book], side: a.side, qty, entry: fill, stop: fill - a.side * a.stopDist, target: CFG.targets && a.targetDist > 0 ? fill + a.side * a.targetDist : null,
     stop0: fill - a.side * a.stopDist, riskAmt: qty * a.stopDist, eq0: eq, sizeMult, feeIn, openT: a.t, chk: Math.floor(a.t / 900) * 900, mfe: 0, mae: 0, why: a.why || '', extra: a.extra || {}, last: fill
   };
   bot.pos.push(p); return p;
@@ -56,16 +57,24 @@ function close(bot, p, price, t, reason) {
   const c = bot.curve[p.book]; c.push([t, r2(equity(bot, p.book))]); if (c.length > 2000) c.splice(0, c.length - 2000);
   return tr;
 }
+/* Move the stop behind the best price seen, at the same distance as at entry. It never moves against the trade (a tighter stop set elsewhere stays).
+ * Called only with finished bars, after that bar was checked: inside a bar we do not know whether the high or the low came first. */
+function trail(p, b) {
+  const d = Math.abs(p.entry - p.stop0); if (!(d > 0)) return;
+  p.ext = p.side > 0 ? Math.max(p.ext || p.entry, b.h) : Math.min(p.ext || p.entry, b.l);
+  const s = p.ext - p.side * d; p.stop = p.side > 0 ? Math.max(p.stop, s) : Math.min(p.stop, s);
+}
 /* walk bars after the position's last-checked bar; returns closed trade or null. closedUpTo: bars with t < closedUpTo are final */
 function manage(bot, p, bars, tfSec, nowSec) {
+  if (!CFG.targets && p.target != null) p.target = null;   // trade opened under the old rule: it now runs to its (trailing) stop
   for (const b of bars) {
     if (b.t <= p.chk) continue;
     const fin = b.t + tfSec <= nowSec;
     if (p.side > 0) { p.mfe = Math.max(p.mfe, b.h - p.entry); p.mae = Math.max(p.mae, p.entry - b.l); } else { p.mfe = Math.max(p.mfe, p.entry - b.l); p.mae = Math.max(p.mae, b.h - p.entry); }
     const hitS = p.side > 0 ? b.l <= p.stop : b.h >= p.stop, hitT = p.target != null && (p.side > 0 ? b.h >= p.target : b.l <= p.target);
-    if (hitS) { const gap = p.side > 0 ? b.o < p.stop : b.o > p.stop; return close(bot, p, gap ? b.o : p.stop, Math.min(b.t + tfSec, nowSec), 'stop'); }
+    if (hitS) { const gap = p.side > 0 ? b.o < p.stop : b.o > p.stop, moved = p.side * (p.stop - p.stop0) > 0; return close(bot, p, gap ? b.o : p.stop, Math.min(b.t + tfSec, nowSec), moved ? 'trailing stop' : 'stop'); }
     if (hitT) { const gap = p.side > 0 ? b.o > p.target : b.o < p.target; return close(bot, p, gap ? b.o : p.target, Math.min(b.t + tfSec, nowSec), 'target'); }
-    p.last = b.c; if (fin) p.chk = b.t;
+    p.last = b.c; if (fin) { p.chk = b.t; if (!CFG.targets) trail(p, b); }
   }
   return null;
 }

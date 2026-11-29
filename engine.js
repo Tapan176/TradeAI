@@ -56,6 +56,7 @@
     maxPositions: 2,
     minNotional: 1,
     stopAtr: 2, tpAtr: 3, trailAtr: 1.5,
+    noTarget: false,          // true: never take profit at a price target; a trade ends on its stop (which trails), its exit signal or a manual exit
     minEdgeMult: 3,
     cooldownCandles: 6,
     maxConsecLosses: 3, lossPauseCandles: 20,
@@ -312,7 +313,7 @@
         const p = open[k];
         if (p.idx === i) return;
         if (c.l <= p.stop) { close(k, Math.min(c.o, p.stop), i); return; }
-        if (c.h >= p.tp) { close(k, Math.max(c.o, p.tp), i); return; }
+        if (!cfg.noTarget && c.h >= p.tp) { close(k, Math.max(c.o, p.tp), i); return; }
         if (c.h > p.high) p.high = c.h;
         if (p.high - p.entry >= p.atr0) p.stop = Math.max(p.stop, p.high - cfg.trailAtr * p.atr0);
         if (i - p.idx >= cfg.vMaxHold) close(k, c.c, i);
@@ -507,7 +508,7 @@
         cost: cost0 + fee, stop: plan.stop, stop0: plan.stop, tp: plan.tp, high: fill, atr0: plan.atr, trail: cfg.trailOverride || plan.trail || cfg.trailAtr,
         stopDist0: fill - plan.stop, openCandle: S.candleIdx, openTick: S.tick, openTs: now(), ctx, why: sig.reason || null, conf: sig.conf != null ? sig.conf : null
       });
-      log('Executor', 'trade', 'BUY ' + qty.toPrecision(4) + ' ' + sig.symbol + ' @ ' + fmtP(fill) + ' (' + usd(cost0) + ', fee ' + usd(fee) + ') · stop ' + fmtP(plan.stop) + ' · target ' + fmtP(plan.tp));
+      log('Executor', 'trade', 'BUY ' + qty.toPrecision(4) + ' ' + sig.symbol + ' @ ' + fmtP(fill) + ' (' + usd(cost0) + ', fee ' + usd(fee) + ') · stop ' + fmtP(plan.stop) + (cfg.noTarget ? ' · no price target' : ' · target ' + fmtP(plan.tp)));
     }
     function sell(pos, reason, manual) {
       const px = priceOf(pos.symbol);
@@ -521,7 +522,7 @@
         id: pos.id, symbol: pos.symbol, strategy: pos.strategy, qty: pos.qty, entry: pos.entry, exit: fill,
         pnl, pnlPct: pnl / pos.cost, r, fees: pos.entryFee + fee, reason,
         openCandle: pos.openCandle, closeCandle: S.candleIdx, openTs: pos.openTs, closeTs: now(),
-        held: S.candleIdx - pos.openCandle, arm: pos.ctx ? pos.ctx.key : null, why: pos.why || null, conf: pos.conf != null ? pos.conf : null, stop: pos.stop0, exitStop: pos.stop, tp: pos.tp, high: pos.high,
+        held: S.candleIdx - pos.openCandle, arm: pos.ctx ? pos.ctx.key : null, why: pos.why || null, conf: pos.conf != null ? pos.conf : null, stop: pos.stop0, exitStop: pos.stop, tp: cfg.noTarget ? null : pos.tp, high: pos.high,
         dir: 'LONG', legs: [{ act: 'BUY', exitAct: 'SELL', what: pos.symbol, qty: pos.qty, inPx: pos.entry, outPx: fill, how: reason }], manual: manual ? true : undefined
       });
       S.cooldown[pos.symbol] = S.candleIdx + cfg.cooldownCandles;
@@ -548,13 +549,13 @@
         const px = priceOf(pos.symbol);
         trailUpdate(pos, px);
         if (px <= pos.stop) sell(pos, pos.stop > pos.stop0 ? 'Trailing stop hit' : 'Stop-loss hit');
-        else if (px >= pos.tp) sell(pos, 'Target hit');
+        else if (!cfg.noTarget && pos.tp != null && px >= pos.tp) sell(pos, 'Target hit');
       });
       L.vpos.slice().forEach(function (v) {
         const px = priceOf(v.symbol);
         trailUpdate(v, px);
         if (px <= v.stop) closeVirtual(v, v.stop > v.stop0 ? 'Trailing stop' : 'Stop-loss');
-        else if (px >= v.tp) closeVirtual(v, 'Target');
+        else if (!cfg.noTarget && v.tp != null && px >= v.tp) closeVirtual(v, 'Target');
       });
     }
 
@@ -652,7 +653,7 @@
         S.params = { stopAtr: best.sa, tpAtr: best.ta, emaFast: best.pair[0], emaSlow: best.pair[1] };
         O.history.push({ candle: n, from: old, to: Object.assign({}, S.params), hold: best.s.mHo, train: best.s.mTr });
         O.last = 'PROMOTED';
-        log('Learner', 'learn', base + ' → PROMOTED EMA ' + best.pair.join('/') + ', stop ' + best.sa + '×ATR, target ' + best.ta + '×ATR (train ' + sgn(best.s.mTr) + 'R, hold-out ' + sgn(best.s.mHo) + 'R)');
+        log('Learner', 'learn', base + ' → PROMOTED EMA ' + best.pair.join('/') + ', stop ' + best.sa + '×ATR' + (cfg.noTarget ? '' : ', target ' + best.ta + '×ATR') + ' (train' + sgn(best.s.mTr) + 'R, hold-out ' + sgn(best.s.mHo) + 'R)');
       } else {
         O.last = 'KEPT';
         log('Learner', 'info', base + ' → kept (no candidate cleared train + hold-out + ' + cfg.optMargin + 'R margin)');
@@ -846,7 +847,7 @@
       }).sort((x, y) => y.n - x.n);
       return {
         adaptive: cfg.adaptive, observed: L.observed, real: S.trades.length, shadowOpen: L.vpos.length,
-        arms, params: Object.assign({}, S.params), optimizer: { runs: L.optimizer.runs, last: L.optimizer.last, history: L.optimizer.history.slice(-5), every: cfg.optEvery },
+        arms, params: Object.assign({}, S.params, cfg.noTarget ? { tpAtr: 0 } : null), optimizer: { runs: L.optimizer.runs, last: L.optimizer.last, history: L.optimizer.history.slice(-5), every: cfg.optEvery },
         model: { n: m.n, active: m.active, lossM: m.lossM, lossB: m.lossB, base: m.base, minSamples: cfg.modelMinSamples },
         ddScale: ddScale()
       };
@@ -868,8 +869,8 @@
         v: 2, currency: cfg.currency, ts: now(), startedAt: S.startedAt, tick: S.tick, candleIdx: S.candleIdx, warmup: cfg.warmupCandles,
         feed: S.feed, halted: S.halted, pausedUntil: S.pauseUntil, startBalance: cfg.startBalance,
         metrics: metrics(), learning: learning(), equity: eqOut,
-        positions: S.positions.map(p => ({ noTarget: p.tp - p.entry >= 10 * (p.entry - p.stop0),   /* placeholder target: exits are the stop or the signal */ stop0: p.stop0, id: p.id, symbol: p.symbol, strategy: p.strategy, qty: p.qty, entry: p.entry, price: priceOf(p.symbol),
-          stop: p.stop, tp: p.tp, pnl: p.qty * priceOf(p.symbol) - p.cost, pnlPct: (p.qty * priceOf(p.symbol) - p.cost) / p.cost, held: S.candleIdx - p.openCandle, openTs: p.openTs })),
+        positions: S.positions.map(p => ({ noTarget: !!cfg.noTarget || p.tp == null || p.tp - p.entry >= 10 * (p.entry - p.stop0),   /* none, or a placeholder: exits are the stop or the signal */ stop0: p.stop0, id: p.id, symbol: p.symbol, strategy: p.strategy, qty: p.qty, entry: p.entry, price: priceOf(p.symbol),
+          stop: p.stop, tp: cfg.noTarget ? null : p.tp, pnl: p.qty * priceOf(p.symbol) - p.cost, pnlPct: (p.qty * priceOf(p.symbol) - p.cost) / p.cost, held: S.candleIdx - p.openCandle, openTs: p.openTs })),
         trades: S.trades.slice(-nT).reverse(), log: S.log.slice(-nL).reverse(),
         agents: S.agents, symbols, params: S.params, lastScan: S.lastScan,
         risk: { riskPerTrade: cfg.riskPerTrade, maxPositionPct: cfg.maxPositionPct, maxPositions: cfg.maxPositions, haltDrawdown: cfg.haltDrawdown, feeRate: cfg.feeRate, slippage: cfg.slippage }

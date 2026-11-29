@@ -329,7 +329,7 @@
       return { v: 3, kind: 'fno', currency: cfg.currency, ts: Date.now(), startedAt: S.startedAt, tick: S.tick, candleIdx: S.candleIdx, warmup: 0, feed: S.feed, halted: S.halted, pausedUntil: 0, startBalance: cfg.startBalance,
         metrics: metrics(), learning: learning(), equity: eqOut, segStats: segmentStats(),
         positions: S.positions.map(p => { const v = posValue(p), pnl = posPnl(p, v), credit = p.entryVal < 0;
-          return { id: p.id, symbol: p.label, segment: p.seg, strategy: p.strat, qty: p.lots, lots: p.lots, lotSize: p.lot, entry: Math.abs(p.entryVal), price: Math.abs(v), stop: p.seg === 'FUT' ? Math.abs(p.entryVal) - p.dir * Math.abs(p.spot0 - p.stopSpot) : p.stopVal, tp: p.seg === 'FUT' ? Math.abs(p.entryVal) + p.dir * 2 * Math.abs(p.spot0 - p.stopSpot) : p.tpVal,
+          return { id: p.id, symbol: p.label, segment: p.seg, strategy: p.strat, qty: p.lots, lots: p.lots, lotSize: p.lot, entry: Math.abs(p.entryVal), price: Math.abs(v), stop: p.seg === 'FUT' ? Math.abs(p.entryVal) - p.dir * Math.abs(p.spot0 - p.stopSpot) : p.stopVal, tp: p.seg === 'FUT' ? null : p.tpVal,   /* futures have no price target: they end on the stop, a trend change or the roll */
             pnl, pnlPct: p.margin > 0 ? pnl / p.margin : 0, held: S.candleIdx - p.openCandle, openTs: p.openTs, margin: p.margin, structure: credit ? 'credit' : 'debit', dir: p.dir,
             legs: p.legs.map(l => (l.side > 0 ? 'BUY ' : 'SELL ') + (l.kind === 'FUT' ? 'FUT' : l.K + l.kind) + ' ' + l.exp.slice(5)).join(' · '), und: p.und }; }),
         trades: S.trades.slice(-(o.trades || 80)).reverse(), log: S.log.slice(-(o.logs || 150)).reverse(),

@@ -69,4 +69,34 @@ const f = FNO.create({ quiet: true, cfg: { adaptive: true, underlyings: ['NIFTY'
 for (let i = len - 40; i < len && !f.state.positions.length; i++) f.step({ date: H.NIFTY[i].d, spot: { NIFTY: H.NIFTY[i].c, BANKNIFTY: H.BANKNIFTY[i].c }, vix: H.VIX[i].c, newDay: true });
 assert.ok(f.state.positions.length, 'an F&O position'); const fp = f.state.positions[0], arms = JSON.stringify(f.state.arms), eq = f.equity();
 const ft = f.closeOne(fp.id); assert.strictEqual(ft.manual, true); assert.strictEqual(JSON.stringify(f.state.arms), arms, 'F&O learner untouched'); assert.ok(Math.abs(f.equity() - eq) < Math.abs(eq) * 0.02); assert.strictEqual(f.closeOne(fp.id), null);
-console.log('ledger, return and manual-exit checks passed');
+// 6. AI Lab without price targets: the stop trails finished bars, and open trades that had a target lose it
+assert.strictEqual(P.CFG.targets, false, 'targets are off unless LAB_TARGETS=on');
+const crypto = { book: 'CRYPTO', name: 'C' }, bar = (i, o, h, l, c) => ({ t: 900 * i, o, h, l, c });
+for (const side of [1, -1]) {
+  const e = mk(), q = P.open(e, { sym: 'C', meta: crypto, side, price: 1000, stopDist: 10, targetDist: 15, t: 900 }), x = v => q.entry + side * v;   // x: price v points in the trade's favour
+  assert.strictEqual(q.target, null);
+  q.target = x(15);                                             // as saved by the old rule
+  const B = (i, o, lo, hi, c) => bar(i, x(o), Math.max(x(lo), x(hi)), Math.min(x(lo), x(hi)), x(c));   // open, worst, best, close
+  assert.strictEqual(P.manage(e, q, [B(2, 1, -2, 30, 25)], 900, 900 * 2 + 10), null, 'far beyond the old target: stays open');
+  assert.strictEqual(q.target, null, 'old target dropped'); near(q.stop, x(-10), 'unfinished bar does not move the stop', 1e-6);
+  assert.strictEqual(P.manage(e, q, [B(2, 1, -2, 30, 25)], 900, 900 * 3), null, 'its own low came before the stop moved');
+  near(q.stop, x(20), 'stop follows 10 behind the best price', 1e-6);
+  assert.strictEqual(P.manage(e, q, [B(3, 25, 22, 26, 24)], 900, 900 * 4), null); near(q.stop, x(20), 'stop never moves back', 1e-6);
+  const out = P.manage(e, q, [B(4, 24, 15, 24, 18)], 900, 900 * 5);
+  assert.ok(out && out.reason === 'trailing stop' && out.pnl > 0 && out.target === null, 'closed in profit on the trailing stop');
+}
+const g = mk(), gq = P.open(g, { sym: 'C', meta: crypto, side: 1, price: 1000, stopDist: 10, targetDist: 15, t: 900 });
+assert.strictEqual(P.manage(g, gq, [bar(2, 999, 1000, 985, 986)], 900, 2700).reason, 'stop', 'untouched stop');
+P.CFG.targets = true;
+const h = mk(), hq = P.open(h, { sym: 'C', meta: crypto, side: 1, price: 1000, stopDist: 10, targetDist: 15, t: 900 });
+assert.strictEqual(P.manage(h, hq, [bar(2, 1001, 1040, 1000, 1030)], 900, 2700).reason, 'target', 'LAB_TARGETS=on restores the old exit'); P.CFG.targets = false;
+// 7. paper books with noTarget: no target exit, also for a trade saved with one; the trade record shows none
+for (const noTarget of [false, true]) {
+  const k = PB.createBot({ seed: 3, cfg: { currency: '$', startBalance: 1000, noTarget, symbols: [{ id: 'A', price: 100, vol: 0.0001 }] } });
+  k.state.positions.push({ id: 1, symbol: 'A', strategy: 'breakout', qty: 1, entry: 90, cost: 90, entryFee: 0, stop: 80, stop0: 80, tp: 95, high: 90, atr0: 50, trail: 1.5, stopDist0: 10, openCandle: k.state.candleIdx });
+  assert.strictEqual(k.snapshot().positions[0].tp, noTarget ? null : 95); assert.strictEqual(k.snapshot().positions[0].noTarget, noTarget);
+  k.step(1);
+  assert.strictEqual(k.state.trades.some(t => t.id === 1 && t.reason === 'Target hit'), !noTarget, 'target exit ' + (noTarget ? 'off' : 'on'));
+  if (noTarget) { k.state.symbols.A.price = 70; const done2 = k.closeOne(1); assert.ok(!done2 || done2.tp === null); }
+}
+console.log('ledger, return, manual-exit and exit-rule checks passed');
