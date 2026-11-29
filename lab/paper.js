@@ -7,7 +7,7 @@ const CFG = {
   riskPct: N('LAB_RISK_PCT', 0.5) / 100, maxPos: N('LAB_MAX_POS', 3), maxNotional: N('LAB_MAX_NOTIONAL', 1.0),
   start: { IN: N('LAB_START_INR', 50000), CRYPTO: N('LAB_START_USD', 500) },
   feeBps: { IN: N('LAB_FEE_BPS_IN', 4), CRYPTO: N('LAB_FEE_BPS_CRYPTO', 5) }, slipBps: { IN: N('LAB_SLIP_BPS_IN', 2), CRYPTO: N('LAB_SLIP_BPS_CRYPTO', 3) },
-  targets: E.LAB_TARGETS === 'on'   // off: no profit target; the stop trails the best price at the entry stop distance. LAB_TARGETS=on restores fixed target + fixed stop
+  targets: E.LAB_TARGETS !== 'off'   // on (default): fixed ATR stop + reachable ATR target. LAB_TARGETS=off: no target, the stop trails the best price at the entry stop distance
 };
 const DEF = { riskPct: CFG.riskPct, maxPos: CFG.maxPos, maxNotional: CFG.maxNotional, start: Object.assign({}, CFG.start) };   // env/code defaults, kept so edits can be reset
 const LIMITS = { riskPct: [0.05, 5], maxNotional: [0.05, 5], maxPos: [1, 10], startIN: [1000, 1e8], startCRYPTO: [10, 1e7] };   // riskPct in percent
@@ -72,7 +72,7 @@ function manage(bot, p, bars, tfSec, nowSec) {
     const fin = b.t + tfSec <= nowSec;
     if (p.side > 0) { p.mfe = Math.max(p.mfe, b.h - p.entry); p.mae = Math.max(p.mae, p.entry - b.l); } else { p.mfe = Math.max(p.mfe, p.entry - b.l); p.mae = Math.max(p.mae, b.h - p.entry); }
     const hitS = p.side > 0 ? b.l <= p.stop : b.h >= p.stop, hitT = p.target != null && (p.side > 0 ? b.h >= p.target : b.l <= p.target);
-    if (hitS) { const gap = p.side > 0 ? b.o < p.stop : b.o > p.stop, moved = p.side * (p.stop - p.stop0) > 0; return close(bot, p, gap ? b.o : p.stop, Math.min(b.t + tfSec, nowSec), moved ? 'trailing stop' : 'stop'); }
+    if (hitS) { const gap = p.side > 0 ? b.o < p.stop : b.o > p.stop, moved = !CFG.targets && p.side * (p.stop - p.stop0) > 0; return close(bot, p, gap ? b.o : p.stop, Math.min(b.t + tfSec, nowSec), moved ? 'trailing stop' : 'stop'); }
     if (hitT) { const gap = p.side > 0 ? b.o > p.target : b.o < p.target; return close(bot, p, gap ? b.o : p.target, Math.min(b.t + tfSec, nowSec), 'target'); }
     p.last = b.c; if (fin) { p.chk = b.t; if (!CFG.targets) trail(p, b); }
   }

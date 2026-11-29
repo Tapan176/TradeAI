@@ -19,7 +19,7 @@ const LESSON_N = +E.LESSON_MIN_N || 20, LESSON_DAYS = +E.LESSON_DAYS || 60, ON =
 const TFS = 900, BOTS = ['A', 'B', 'C', 'C0', 'Q'];
 const QX = { ext: +E.Q_MAX_EXT_ATR || 1.75, room: +E.Q_MIN_ROOM_ATR || 0.6, cap: +E.Q_MAX_SAME_DIR || 2, adx: +E.Q_MIN_ADX || 20 };   // Q gates (hypotheses from the first 23 independent trades; the forward test decides)
 const PRESCREEN = (E.LLM_PRESCREEN || 'on') !== 'off';   // do not spend an LLM call on a flat, directionless chart (bot B would say 'flat' anyway)
-const BOT_INFO = { Q: ['Quality gate', 'Rule signals only after a written checklist passes (no chasing, room to move, correlation cap). No LLM, no credits.'], A: ['Rule bot', 'EMA20/50 + ADX + RSI trend rule, ATR trailing stop. The benchmark.'], B: ['LLM-only', 'LLM analyses an anonymised snapshot and decides. Code sets size and enforces stops.'], C: ['Hybrid + memory', 'Rule signals only; LLM can veto/shrink; learns lessons from closed trades.'], C0: ['Hybrid control', 'Same as Hybrid with memory OFF — shows whether memory helps.'] };
+const BOT_INFO = { Q: ['Quality gate', 'Rule signals only after a written checklist passes (no chasing, room to move, correlation cap). No LLM, no credits.'], A: ['Rule bot', 'EMA20/50 + ADX + RSI trend rule, ATR stop/target. The benchmark.'], B: ['LLM-only', 'LLM analyses an anonymised snapshot and decides. Code sets size and enforces stops.'], C: ['Hybrid + memory', 'Rule signals only; LLM can veto/shrink; learns lessons from closed trades.'], C0: ['Hybrid control', 'Same as Hybrid with memory OFF — shows whether memory helps.'] };
 let LIB = null; try { LIB = JSON.parse(require('fs').readFileSync(require('path').join(__dirname, '..', 'replay', 'strategy_library.json'), 'utf8')).specs; } catch (e) { try { LIB = JSON.parse(require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'replay', 'strategy_library.json'), 'utf8')).specs; } catch (e2) { LIB = null; } }
 
 const st = { bots: {}, lessons: [], lessonSeq: 0, lastBar: {}, cool: {}, decisions: [], tg: { lastId: 0, signals: [], seq: 0, lastPoll: 0, err: null, baselined: false, polls: 0, newMsgs: 0 }, started: Date.now(), vaultAt: 0 };
@@ -240,7 +240,7 @@ function dropQueued(why) {   // remove every queued LLM task and settle the book
   if (n) LLM.saved(n); return n;
 }
 function setLLMPaused(on, by) {
-  const was = LLM.isPaused(); LLM.setPaused(on, by || 'ui'); const now_ = LLM.isPaused(); if (was !== now_) { logDec('SYS', '-', 'llm', now_ ? 'LLM bots PAUSED (' + (by || 'ui') + ') — no credits are spent; open B/C/C0 trades still exit on their stop' : 'LLM bots RESUMED (' + (by || 'ui') + ')'); if (now_) dropQueued('LLM paused'); mem.dirty = true; save(); }
+  const was = LLM.isPaused(); LLM.setPaused(on, by || 'ui'); const now_ = LLM.isPaused(); if (was !== now_) { logDec('SYS', '-', 'llm', now_ ? 'LLM bots PAUSED (' + (by || 'ui') + ') — no credits are spent; open B/C/C0 trades still exit on their stop/target' : 'LLM bots RESUMED (' + (by || 'ui') + ')'); if (now_) dropQueued('LLM paused'); mem.dirty = true; save(); }
   return LLM.status();
 }
 async function drain() {
@@ -437,4 +437,4 @@ function funds() {
   return out;
 }
 const universe = () => Object.assign(UNI.overview(SYMS, SYMS.concat(EXTRA)), { lab: SYMS, charts: EXTRA });
-module.exports = { closeOne, ledger, universe, universeSearch: UNI.search, fnoEod: async () => { await FEOD.refresh(); return FEOD.eod(); }, fnoDebug: FEOD.debug, fnoRefresh: () => FEOD.refresh(true), qChecks, setLLMPaused, setCfg, cfgInfo, start, tick, snapshot, funds, liveTick, liveLite, chart, prices, chartSymbols, addSignal, shutdown, flushNow, features, ruleSignal, cleanCond, matches, state: st, tasks, TGparse: TG.parseRule };
+module.exports = { saveNow: save, closeOne, ledger, universe, universeSearch: UNI.search, fnoEod: async () => { await FEOD.refresh(); return FEOD.eod(); }, fnoDebug: FEOD.debug, fnoRefresh: () => FEOD.refresh(true), qChecks, setLLMPaused, setCfg, cfgInfo, start, tick, snapshot, funds, liveTick, liveLite, chart, prices, chartSymbols, addSignal, shutdown, flushNow, features, ruleSignal, cleanCond, matches, state: st, tasks, TGparse: TG.parseRule };

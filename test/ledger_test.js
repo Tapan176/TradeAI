@@ -69,8 +69,10 @@ const f = FNO.create({ quiet: true, cfg: { adaptive: true, underlyings: ['NIFTY'
 for (let i = len - 40; i < len && !f.state.positions.length; i++) f.step({ date: H.NIFTY[i].d, spot: { NIFTY: H.NIFTY[i].c, BANKNIFTY: H.BANKNIFTY[i].c }, vix: H.VIX[i].c, newDay: true });
 assert.ok(f.state.positions.length, 'an F&O position'); const fp = f.state.positions[0], arms = JSON.stringify(f.state.arms), eq = f.equity();
 const ft = f.closeOne(fp.id); assert.strictEqual(ft.manual, true); assert.strictEqual(JSON.stringify(f.state.arms), arms, 'F&O learner untouched'); assert.ok(Math.abs(f.equity() - eq) < Math.abs(eq) * 0.02); assert.strictEqual(f.closeOne(fp.id), null);
-// 6. AI Lab without price targets: the stop trails finished bars, and open trades that had a target lose it
-assert.strictEqual(P.CFG.targets, false, 'targets are off unless LAB_TARGETS=on');
+// 6. AI Lab: targets are on by default; with LAB_TARGETS=off the stop trails finished bars and open trades that had a target lose it
+assert.strictEqual(P.CFG.targets, true, 'targets are on unless LAB_TARGETS=off');
+{ const z = mk(), zq = P.open(z, { sym: 'C', meta: { book: 'CRYPTO', name: 'C' }, side: 1, price: 1000, stopDist: 10, targetDist: 15, t: 900 }); assert.ok(Math.abs(zq.target - (zq.entry + 15)) < 1e-9, 'default trade has its target'); }
+P.CFG.targets = false;
 const crypto = { book: 'CRYPTO', name: 'C' }, bar = (i, o, h, l, c) => ({ t: 900 * i, o, h, l, c });
 for (const side of [1, -1]) {
   const e = mk(), q = P.open(e, { sym: 'C', meta: crypto, side, price: 1000, stopDist: 10, targetDist: 15, t: 900 }), x = v => q.entry + side * v;   // x: price v points in the trade's favour
@@ -89,7 +91,7 @@ const g = mk(), gq = P.open(g, { sym: 'C', meta: crypto, side: 1, price: 1000, s
 assert.strictEqual(P.manage(g, gq, [bar(2, 999, 1000, 985, 986)], 900, 2700).reason, 'stop', 'untouched stop');
 P.CFG.targets = true;
 const h = mk(), hq = P.open(h, { sym: 'C', meta: crypto, side: 1, price: 1000, stopDist: 10, targetDist: 15, t: 900 });
-assert.strictEqual(P.manage(h, hq, [bar(2, 1001, 1040, 1000, 1030)], 900, 2700).reason, 'target', 'LAB_TARGETS=on restores the old exit'); P.CFG.targets = false;
+assert.strictEqual(P.manage(h, hq, [bar(2, 1001, 1040, 1000, 1030)], 900, 2700).reason, 'target', 'with targets on the target exit works');
 // 7. paper books with noTarget: no target exit, also for a trade saved with one; the trade record shows none
 for (const noTarget of [false, true]) {
   const k = PB.createBot({ seed: 3, cfg: { currency: '$', startBalance: 1000, noTarget, symbols: [{ id: 'A', price: 100, vol: 0.0001 }] } });

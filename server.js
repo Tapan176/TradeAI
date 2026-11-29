@@ -33,7 +33,7 @@ const UA = { 'User-Agent': 'Mozilla/5.0 paperbot/3.0', Accept: 'application/json
 
 const IN_SYMS = { NIFTYBEES: 'NIFTYBEES.NS', JUNIORBEES: 'JUNIORBEES.NS', BANKBEES: 'BANKBEES.NS', ITBEES: 'ITBEES.NS', PSUBNKBEES: 'PSUBNKBEES.NS', GOLDBEES: 'GOLDBEES.NS' };
 const CRYPTO = ['BTC-USD', 'ETH-USD', 'SOL-USD'];
-const NO_TARGET = process.env.EXIT_TARGETS !== 'on';   // paper books take no profit at a price target (trades end on the stop or the exit signal); EXIT_TARGETS=on restores targets
+const NO_TARGET = process.env.EXIT_TARGETS === 'off';   // EXIT_TARGETS=off: paper books never take profit at a price target. Default keeps the strategies' own targets (placeholders are shown as "no target")
 const CF = require('./lab/cryptofeeds.js');
 const KRAKEN = { 'BTC-USD': 'XBTUSD', 'ETH-USD': 'ETHUSD', 'SOL-USD': 'SOLUSD' };
 const NSE_HDR = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36', Accept: 'application/json, text/plain, */*', 'Accept-Language': 'en-US,en;q=0.9' };
@@ -452,6 +452,7 @@ async function loop(sl) {
     if (!sl.bot) { await def.init(sl, false); if (!sl.bot) return; }
     if (await freshStart(sl.name)) vaultStates('Fresh start ' + sl.name).catch(() => {});
     if (sl.bot && sl.name !== 'fno') sl.bot.state.cfg.noTarget = NO_TARGET;   // applies to saved accounts and their open trades too
+    if (sl.bot && tradeSig[sl.name] === undefined && sl.name !== 'practice') tradeSig[sl.name] = bookSig(sl.bot.state);   // baseline as loaded, before it can trade
     if (!sl.paused) await def.tick(sl);
   } catch (e) {
     sl.failStreak++; console.error(sl.name, e.message);
@@ -831,6 +832,21 @@ const server = http.createServer(async (req, res) => {
 });
 
 async function saveAll() { for (const n of Object.keys(slots)) { const s = slots[n]; if (s.bot && n !== 'practice') await persist(n, s.bot.state); } }
+/* Push account state to the vault soon after any trade opens or closes. A restart or deploy restores from the vault, and the
+ * 150-minute snapshot alone could bring back hours-old accounts (trades lost, or closed trades reappearing as open). */
+const tradeSig = {}; let tradeSave = null;
+function bookSig(S) { if (!S) return ''; const T = S.trades || [], O = S.positions || []; return T.length + ':' + (T.length ? T[T.length - 1].id : '') + ':' + O.map(p => p.id).join(','); }
+function labSig() { const B = LAB.state && LAB.state.bots; return B ? Object.keys(B).map(k => B[k].trades.length + '/' + B[k].seq).join('|') : ''; }
+function watchTrades() {
+  const now = {}; if (tradeSig.lab !== undefined) now.lab = labSig(); Object.keys(slots).forEach(n => { if (n !== 'practice' && slots[n].bot) now[n] = bookSig(slots[n].bot.state); });
+  const changed = Object.keys(now).filter(k => tradeSig[k] !== undefined && tradeSig[k] !== now[k]);
+  Object.assign(tradeSig, now);
+  if (!changed.length || tradeSave) return;
+  tradeSave = setTimeout(async () => {
+    try { await saveAll(); await LAB.saveNow(); await vaultStates('Trade update: ' + changed.join(', ')); console.log('vault: state pushed after trades in', changed.join(', ')); }
+    catch (e) { console.error('trade save', e.message); } finally { tradeSave = null; }
+  }, (+process.env.VAULT_TRADE_SEC || 60) * 1000);
+}
 
 (async () => {
   server.listen(PORT, () => console.log('listening on', PORT, '· slots:', WANT.join(',')));
@@ -846,10 +862,11 @@ async function saveAll() { for (const n of Object.keys(slots)) { const s = slots
   })().catch(e => console.error('fresh start', e.message));
   for (const n of order) setInterval(() => loop(slots[n]), n === 'practice' ? Math.max(2000, POLL / 2) : (n === 'nse' || n === 'fno') ? (+process.env.NSE_POLL_MS || 30000) : (n === 'instocks' || n === 'gstocks' || n === 'macro') ? (+process.env.STOCKS_POLL_MS || 300000) : POLL);
   setInterval(saveAll, +process.env.SAVE_MS || 120000);
+  setInterval(watchTrades, 5000);
   setInterval(() => vaultStates(), (+process.env.VAULT_STATE_MIN || 150) * 60000);
   setTimeout(() => vaultStates('First slot snapshot after boot'), (+process.env.VAULT_FIRST_MIN || 20) * 60000);
   if (process.env.UPSTOX_TOKEN) { const ld = () => UPX.loadInstruments().then(ok => { if (!ok) setTimeout(ld, 120000); }); ld(); setInterval(ld, 12 * 3600e3); }
-  LAB.start({ store: { save: persist, load: restore }, fresh: FRESH ? { id: FRESH.id, start: FRESH.lab } : null }).then(did => did && vaultStates('Fresh start: AI Lab')).catch(e => console.error('lab start', e.message));
+  LAB.start({ store: { save: persist, load: restore }, fresh: FRESH ? { id: FRESH.id, start: FRESH.lab } : null }).then(did => { tradeSig.lab = labSig(); return did && vaultStates('Fresh start: AI Lab'); }).catch(e => console.error('lab start', e.message));
   if ((process.env.BACKTEST || 'on') !== 'off') { setTimeout(() => BT.run(), +process.env.BT_FIRST_MS || 150000); setInterval(() => BT.run(), (+process.env.BT_EVERY_H || 12) * 3600e3); }
   if (process.env.SELF_URL) setInterval(() => fetch(process.env.SELF_URL + '/healthz').catch(() => {}), 10 * 60 * 1000);
   const bye = async () => { try { await saveAll(); await LAB.shutdown(); await vaultStates('Shutdown snapshot'); } catch (e) { /* best effort */ } process.exit(0); };
