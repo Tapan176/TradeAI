@@ -125,9 +125,20 @@ function setCfg(patch, by) {
   return { ok: true, changed: ch, info: cfgInfo() };
 }
 const KEEP = ['bots', 'lessons', 'lessonSeq', 'lastBar', 'cool', 'decisions', 'tg'];
-function exportState() { const o = { v: 1 }; KEEP.forEach(k => { o[k] = st[k]; }); o.llmPaused = LLM.isPaused(); o.cfgOver = cfgOver(); return o; }
+function exportState() { const o = { v: 1, epoch: st.epoch }; KEEP.forEach(k => { o[k] = st[k]; }); o.llmPaused = LLM.isPaused(); o.cfgOver = cfgOver(); return o; }
 function importState(o) {
   if (!o || o.v !== 1) return false;
+  if (fresh && o.epoch !== fresh.id) {                       // saved before the one-time fresh start
+    if (st.epoch === fresh.id) return false;                 // already started fresh: an older copy (vault) must not undo or repeat it
+    mem.archive = o;                                         // keep it: written to the archive by start()
+    if (typeof o.llmPaused === 'boolean') LLM.setPaused(o.llmPaused, 'restored');
+    const keep = Object.assign({}, o.cfgOver); delete keep.startIN; delete keep.startCRYPTO;
+    const c = P.checkCfg(keep); if (c.ok) setCfgRaw(c.out);
+    setCfgRaw({ startIN: fresh.start.IN, startCRYPTO: fresh.start.CRYPTO });
+    ['lessons', 'lessonSeq', 'lastBar'].forEach(k => { if (o[k] != null) st[k] = o[k]; }); if (o.tg) st.tg = Object.assign(st.tg, o.tg);   // knowledge is kept, trades are not
+    st.epoch = fresh.id; return true;
+  }
+  if (o.epoch) st.epoch = o.epoch;
   if (typeof o.llmPaused === 'boolean') LLM.setPaused(o.llmPaused, 'restored');
   if (o.cfgOver) { const c = P.checkCfg(o.cfgOver); if (c.ok) setCfgRaw(c.out); }   // edited amounts survive a restart; the saved curves were already rebased when the edit was made
   BOTS.forEach(id => { if (o.bots && o.bots[id]) st.bots[id] = Object.assign(P.newBot(id, BOT_INFO[id][0], BOT_INFO[id][1]), o.bots[id]); });
@@ -154,6 +165,20 @@ function openFor(botId, sym, meta, side, f, why, extra, sizeMult) {
   return p;
 }
 function closeFor(botId, p, price, reason) { const tr = P.close(st.bots[botId], p, price, now(), reason); st.cool[botId + '|' + p.sym] = st.lastBar[p.sym] || 0; onClosed(tr); return tr; }
+/* Close one open trade by hand at a fresh price. It is kept out of lessons and reflection: it says nothing about the rules. */
+async function closeOne(posId) {
+  const find = () => { for (const id of BOTS) { const p = st.bots[id].pos.find(x => x.id === posId); if (p) return { id, p }; } return null; };
+  const hit = find(); if (!hit) return { ok: false, code: 404, error: 'this trade is already closed' };
+  const meta = D.inst(hit.p.sym); if (!D.sessionOpen(meta)) return { ok: false, code: 409, error: 'the market is closed. Manual exit works while it is open, so the fill uses a real price.' };
+  let price = null; const lv = mem.live[hit.p.sym]; if (lv && Date.now() - lv.t < 30000) price = lv.p;
+  if (price == null) { try { const q = await D.quote(hit.p.sym); if (q.price > 0 && Date.now() / 1000 - q.t < 40 * 60) price = q.price; } catch (e) { /* handled below */ } }
+  if (!(price > 0)) return { ok: false, code: 409, error: 'no fresh price for ' + meta.name + ' right now. Try again in a few minutes.' };
+  const now2 = find(); if (!now2) return { ok: false, code: 404, error: 'the bot closed this trade a moment ago' };   // checked again after waiting for the price
+  const tr = P.close(st.bots[now2.id], now2.p, price, now(), 'Manual exit'); tr.manual = true;
+  st.cool[now2.id + '|' + now2.p.sym] = st.lastBar[now2.p.sym] || 0;
+  logDec(tr.bot, tr.sym, 'exit', tr.side + ' ' + tr.name + ' Manual exit ' + r2(tr.r) + 'R'); mem.dirty = true; await save();
+  return { ok: true, trade: { symbol: tr.sym, name: tr.name, cur: tr.cur, exit: tr.exit, pnl: tr.pnl } };
+}
 function onClosed(tr) {
   logDec(tr.bot, tr.sym, 'exit', tr.side + ' ' + tr.name + ' ' + tr.reason + ' ' + r2(tr.r) + 'R'); mem.dirty = true;
   if (tr.bot === 'A') { lessonEvidence(tr); lessonCheck(); }
@@ -313,13 +338,22 @@ async function tick() {
     if (V.configured() && Date.now() - mem.lastFlush > (+E.VAULT_FLUSH_MIN || 15) * 60000) { mem.lastFlush = Date.now(); vaultSync(); await V.flush(); }
   } catch (e) { console.error('lab tick', e.message); } finally { busy = false; }
 }
+let fresh = null;
 async function start(opts) {
-  store = opts && opts.store; if (!ON) { console.log('lab disabled'); return; }
+  store = opts && opts.store; fresh = (opts && opts.fresh) || null; if (!ON) { console.log('lab disabled'); return false; }
   try { const saved = store && await store.load('lab'); if (saved) importState(saved); } catch (e) { console.error('lab restore', e.message); }
-  if (!st.bots.A.trades.length && V.configured()) { try { const t = await V.get('State/lab.json'); if (t) { importState(JSON.parse(t)); console.log('lab state restored from vault'); } } catch (e) { console.error('lab vault restore', e.message); } }
+  if (!st.bots.A.trades.length && !(fresh && st.epoch === fresh.id) && V.configured()) { try { const t = await V.get('State/lab.json'); if (t) { importState(JSON.parse(t)); console.log('lab state restored from vault'); } } catch (e) { console.error('lab vault restore', e.message); } }
+  const restarted = !!mem.archive;
+  if (fresh) st.epoch = fresh.id;
+  if (restarted) {                                           // archive the old record, then save the new one everywhere straight away
+    try { await store.save('archive-lab-' + fresh.id, mem.archive); await save(); if (V.configured()) { vaultSync(); await V.flush('Fresh start: AI Lab'); } console.log('fresh start done for AI Lab'); }
+    catch (e) { console.error('lab fresh start save', e.message); }
+    mem.archive = null;
+  }
   await LLM.discoverCap(); console.log('lab on · symbols', SYMS.join(','), '· LLM', LLM.configured() ? 'key set' : 'NO KEY', '· vault', V.configured() ? 'on' : 'off', '· telegram', TG.CHAN || 'none');
   setTimeout(() => FEOD.refresh().catch(() => {}), 25000); setInterval(() => FEOD.refresh().catch(() => {}), 30 * 60000);   // NSE end-of-day F&O files (free); cached, fails soft
   setTimeout(tick, 4000); timer = setInterval(tick, POLL);
+  return restarted;
 }
 async function shutdown() { try { await save(); if (V.configured()) { vaultSync(); await V.flush('Lab shutdown sync'); } } catch (e) { /* best effort */ } }
 
@@ -403,4 +437,4 @@ function funds() {
   return out;
 }
 const universe = () => Object.assign(UNI.overview(SYMS, SYMS.concat(EXTRA)), { lab: SYMS, charts: EXTRA });
-module.exports = { ledger, universe, universeSearch: UNI.search, fnoEod: async () => { await FEOD.refresh(); return FEOD.eod(); }, fnoDebug: FEOD.debug, fnoRefresh: () => FEOD.refresh(true), qChecks, setLLMPaused, setCfg, cfgInfo, start, tick, snapshot, funds, liveTick, liveLite, chart, prices, chartSymbols, addSignal, shutdown, flushNow, features, ruleSignal, cleanCond, matches, state: st, tasks, TGparse: TG.parseRule };
+module.exports = { closeOne, ledger, universe, universeSearch: UNI.search, fnoEod: async () => { await FEOD.refresh(); return FEOD.eod(); }, fnoDebug: FEOD.debug, fnoRefresh: () => FEOD.refresh(true), qChecks, setLLMPaused, setCfg, cfgInfo, start, tick, snapshot, funds, liveTick, liveLite, chart, prices, chartSymbols, addSignal, shutdown, flushNow, features, ruleSignal, cleanCond, matches, state: st, tasks, TGparse: TG.parseRule };

@@ -5,7 +5,7 @@
 const E = process.env, N = (k, d) => (E[k] != null && E[k] !== '' && isFinite(+E[k])) ? +E[k] : d;
 const CFG = {
   riskPct: N('LAB_RISK_PCT', 0.5) / 100, maxPos: N('LAB_MAX_POS', 3), maxNotional: N('LAB_MAX_NOTIONAL', 1.0),
-  start: { IN: N('LAB_START_INR', 100000), CRYPTO: N('LAB_START_USD', 1000) },
+  start: { IN: N('LAB_START_INR', 50000), CRYPTO: N('LAB_START_USD', 500) },
   feeBps: { IN: N('LAB_FEE_BPS_IN', 4), CRYPTO: N('LAB_FEE_BPS_CRYPTO', 5) }, slipBps: { IN: N('LAB_SLIP_BPS_IN', 2), CRYPTO: N('LAB_SLIP_BPS_CRYPTO', 3) }
 };
 const DEF = { riskPct: CFG.riskPct, maxPos: CFG.maxPos, maxNotional: CFG.maxNotional, start: Object.assign({}, CFG.start) };   // env/code defaults, kept so edits can be reset

@@ -47,4 +47,26 @@ assert.ok(tr, 'the engine traded'); assert.ok(typeof tr.why === 'string' && tr.w
 assert.ok(tr.stop > 0 && tr.stop < tr.entry && tr.tp > tr.entry, 'entry levels kept');
 const money = rupee.state.log.filter(l => /fee|PnL/.test(l.msg)).map(l => l.msg);
 assert.ok(money.length && money.every(s => s.includes('₹') && !s.includes('$')), 'rupee book logs rupees: ' + money.find(s => s.includes('$')));
-console.log('ledger and return checks passed');
+// 5. manual exit of one trade: money settles, nothing is learned, no second exit
+const m1 = PB.createBot({ seed: 11, cfg: { currency: '₹', startBalance: 100000, adaptive: true, warmupCandles: 260, maxConsecLosses: 1 } });
+for (let i = 0; i < 8000 && !m1.state.positions.length; i++) m1.step(1);
+assert.ok(m1.state.positions.length, 'a position to close');
+const pos = m1.state.positions[0], others = m1.state.positions.length - 1, cash = m1.state.cash, learnBefore = JSON.stringify(m1.exportLearn()), pause = m1.state.pauseUntil, streak = m1.state.consecLosses;
+m1.state.symbols[pos.symbol].price = pos.entry * 0.97;              // force a loss: it must not count as a strategy loss
+const done = m1.closeOne(pos.id);
+assert.strictEqual(done.reason, 'Manual exit'); assert.strictEqual(done.manual, true); assert.strictEqual(m1.state.positions.length, others);
+near(m1.state.cash, cash + pos.qty * done.exit * (1 - m1.state.cfg.feeRate), 'cash returned net of the fee', 1e-6);
+near(done.pnl, pos.qty * done.exit * (1 - m1.state.cfg.feeRate) - pos.cost, 'profit and loss', 1e-6);
+assert.strictEqual(JSON.stringify(m1.exportLearn()), learnBefore, 'learner untouched'); assert.strictEqual(m1.state.pauseUntil, pause, 'no loss pause'); assert.strictEqual(m1.state.consecLosses, streak);
+assert.strictEqual(m1.closeOne(pos.id), null, 'cannot close twice'); assert.strictEqual(m1.closeOne(999999), null);
+assert.strictEqual(m1.snapshot().positions.filter(p => p.id === pos.id).length, 0);
+// placeholder targets are flagged, real ones are not
+const ph = PB.createBot({ seed: 2, cfg: Object.assign({}, PB.PRESETS.indices, { symbols: [{ id: 'A', price: 100, vol: 0.01 }] }) });
+ph.state.positions.push({ id: 1, symbol: 'A', strategy: 'trendvote', qty: 1, entry: 100, cost: 100, stop: 92, stop0: 92, tp: 300, openCandle: 0 }, { id: 2, symbol: 'A', strategy: 'trend', qty: 1, entry: 100, cost: 100, stop: 98, stop0: 98, tp: 103, openCandle: 0 });
+assert.deepStrictEqual(ph.snapshot().positions.map(p => p.noTarget), [true, false]);
+const FNO = require('../fno.js'), H = require('../replay/fno_hist.json'), len = H.NIFTY.length, hist = { NIFTY: H.NIFTY.slice(0, len - 40), BANKNIFTY: H.BANKNIFTY.slice(0, len - 40) };
+const f = FNO.create({ quiet: true, cfg: { adaptive: true, underlyings: ['NIFTY', 'BANKNIFTY'], startBalance: 1000000 }, history: hist, vixHist: H.VIX.slice(0, len - 40).map(x => x.c), date: H.NIFTY[len - 41].d });
+for (let i = len - 40; i < len && !f.state.positions.length; i++) f.step({ date: H.NIFTY[i].d, spot: { NIFTY: H.NIFTY[i].c, BANKNIFTY: H.BANKNIFTY[i].c }, vix: H.VIX[i].c, newDay: true });
+assert.ok(f.state.positions.length, 'an F&O position'); const fp = f.state.positions[0], arms = JSON.stringify(f.state.arms), eq = f.equity();
+const ft = f.closeOne(fp.id); assert.strictEqual(ft.manual, true); assert.strictEqual(JSON.stringify(f.state.arms), arms, 'F&O learner untouched'); assert.ok(Math.abs(f.equity() - eq) < Math.abs(eq) * 0.02); assert.strictEqual(f.closeOne(fp.id), null);
+console.log('ledger, return and manual-exit checks passed');

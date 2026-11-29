@@ -12,9 +12,9 @@ services:
       - key: CRYPTO_FEED
         value: coinbase
       - key: START_BALANCE_INDIA
-        value: "10000"
+        value: "100000"
       - key: START_BALANCE_CRYPTO
-        value: "20"
+        value: "500"
       - key: ADMIN_TOKEN
         generateValue: true
       - key: UPSTASH_REDIS_REST_URL

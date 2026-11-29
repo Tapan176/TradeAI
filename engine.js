@@ -509,7 +509,7 @@
       });
       log('Executor', 'trade', 'BUY ' + qty.toPrecision(4) + ' ' + sig.symbol + ' @ ' + fmtP(fill) + ' (' + usd(cost0) + ', fee ' + usd(fee) + ') · stop ' + fmtP(plan.stop) + ' · target ' + fmtP(plan.tp));
     }
-    function sell(pos, reason) {
+    function sell(pos, reason, manual) {
       const px = priceOf(pos.symbol);
       const fill = px * (1 - cfg.slippage);
       const proceeds = pos.qty * fill, fee = proceeds * cfg.feeRate;
@@ -522,10 +522,11 @@
         pnl, pnlPct: pnl / pos.cost, r, fees: pos.entryFee + fee, reason,
         openCandle: pos.openCandle, closeCandle: S.candleIdx, openTs: pos.openTs, closeTs: now(),
         held: S.candleIdx - pos.openCandle, arm: pos.ctx ? pos.ctx.key : null, why: pos.why || null, conf: pos.conf != null ? pos.conf : null, stop: pos.stop0, exitStop: pos.stop, tp: pos.tp, high: pos.high,
-        dir: 'LONG', legs: [{ act: 'BUY', exitAct: 'SELL', what: pos.symbol, qty: pos.qty, inPx: pos.entry, outPx: fill, how: reason }]
+        dir: 'LONG', legs: [{ act: 'BUY', exitAct: 'SELL', what: pos.symbol, qty: pos.qty, inPx: pos.entry, outPx: fill, how: reason }], manual: manual ? true : undefined
       });
       S.cooldown[pos.symbol] = S.candleIdx + cfg.cooldownCandles;
       log('Executor', 'trade', 'SELL ' + pos.symbol + ' @ ' + fmtP(fill) + ' · ' + reason + ' · PnL ' + (pnl >= 0 ? '+' : '') + usd(pnl) + ' (' + sgn(r) + 'R)');
+      if (manual) return;   // the owner's decision says nothing about the strategy
       learnFrom(pos.ctx, r, false);
       if (pnl < 0) {
         S.consecLosses++;
@@ -804,6 +805,12 @@
       book();
     }
 
+    function closeOne(id, reason) {
+      const pos = S.positions.find(p => p.id === id);
+      if (!pos) return null;
+      sell(pos, reason || 'Manual exit', true);
+      return S.trades[S.trades.length - 1];
+    }
     function closeAll(reason) {
       const open = S.positions.slice();
       open.forEach(p => sell(p, reason || 'Closed manually'));
@@ -861,7 +868,7 @@
         v: 2, currency: cfg.currency, ts: now(), startedAt: S.startedAt, tick: S.tick, candleIdx: S.candleIdx, warmup: cfg.warmupCandles,
         feed: S.feed, halted: S.halted, pausedUntil: S.pauseUntil, startBalance: cfg.startBalance,
         metrics: metrics(), learning: learning(), equity: eqOut,
-        positions: S.positions.map(p => ({ id: p.id, symbol: p.symbol, strategy: p.strategy, qty: p.qty, entry: p.entry, price: priceOf(p.symbol),
+        positions: S.positions.map(p => ({ noTarget: p.tp - p.entry >= 10 * (p.entry - p.stop0),   /* placeholder target: exits are the stop or the signal */ stop0: p.stop0, id: p.id, symbol: p.symbol, strategy: p.strategy, qty: p.qty, entry: p.entry, price: priceOf(p.symbol),
           stop: p.stop, tp: p.tp, pnl: p.qty * priceOf(p.symbol) - p.cost, pnlPct: (p.qty * priceOf(p.symbol) - p.cost) / p.cost, held: S.candleIdx - p.openCandle, openTs: p.openTs })),
         trades: S.trades.slice(-nT).reverse(), log: S.log.slice(-nL).reverse(),
         agents: S.agents, symbols, params: S.params, lastScan: S.lastScan,
@@ -874,7 +881,7 @@
 
     function exportLearn() { return JSON.parse(JSON.stringify({ arms: L.arms, model: L.model, observed: L.observed, params: S.params, optimizer: { runs: L.optimizer.runs, last: L.optimizer.last, history: L.optimizer.history } })); }
 
-    return { state: S, exportLearn, step, stepCandle, closeAll, metrics, learning, snapshot, equity, STRATEGIES, AGENTS };
+    return { state: S, exportLearn, step, stepCandle, closeOne, closeAll, metrics, learning, snapshot, equity, STRATEGIES, AGENTS };
   }
 
   return { createBot, restoreBot, setLibrary, PRESETS, DEFAULTS, AGENTS, STRATEGIES, GRID, analyze, usd, fmtP };

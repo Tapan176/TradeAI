@@ -31,9 +31,9 @@ Open your Render `https://…onrender.com` URL in Chrome → ⋮ menu → **Inst
 `node server.js` then open http://localhost:3000, or use the standalone exe/launcher (see `desktop/`).
 
 ## Env vars
-FNO_UNDERLYINGS (default NIFTY,BANKNIFTY), START_BALANCE_FNO (default 1000000 — one Nifty lot is ~₹16L notional), INSTOCKS / GSTOCKS (comma lists of tickers), START_BALANCE_INSTOCKS (500000), START_BALANCE_GSTOCKS (20000), STOCKS_POLL_MS (300000), FORCE_EVAL=1 (testing only).
+FNO_UNDERLYINGS (default NIFTY,BANKNIFTY), START_BALANCE_FNO (default 50000; note that in a replay ₹50,000 rejected almost every F&O trade, and a Nifty futures lot needs about ₹5,00,000). Defaults apply to new or reset accounts; FRESH_START=off disables the one-time fresh start, INSTOCKS / GSTOCKS (comma lists of tickers), START_BALANCE_INSTOCKS (100000), START_BALANCE_GSTOCKS (1000), STOCKS_POLL_MS (300000), FORCE_EVAL=1 (testing only).
 LIVE_WARM=on copies practice learning into the live bots (default off: after a full replay the learner had every trend arm in 'shadow', so a warm-started live bot sat in cash). NSE_POLL_MS (default 30000). FORCE_MARKET_OPEN=1 is for testing only.
-PORT, ADMIN_TOKEN, DATA_DIR, UPSTASH_REDIS_REST_URL/TOKEN, SELF_URL, SLOTS, CRYPTO_FEED, GRANULARITY, POLL_MS, PRACTICE_BARS_PER_POLL, START_BALANCE_INDIA, START_BALANCE_CRYPTO, LEARNING.
+PORT, ADMIN_TOKEN, DATA_DIR, UPSTASH_REDIS_REST_URL/TOKEN, SELF_URL, SLOTS, CRYPTO_FEED, GRANULARITY, POLL_MS, PRACTICE_BARS_PER_POLL, START_BALANCE_INDIA (100000), START_BALANCE_CRYPTO (500), START_BALANCE_MACRO (500), LAB_START_INR (50000), LAB_START_USD (500), LEARNING.
 
 ## Honest caveats
 Live Yahoo/Coinbase/Kraken feeds were only mock-tested from the build sandbox. Backtests: trend-vote on Indian indices ≈ buy-and-hold returns with ~half the drawdown; learning ON lowered return (~7% vs ~10% CAGR) for lower drawdown. Winners were chosen after seeing data; indices aren't directly tradable.

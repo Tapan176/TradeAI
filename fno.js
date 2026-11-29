@@ -129,7 +129,7 @@
       log('Executor', 'trade', 'OPEN ' + p.label + ' × ' + lots + ' lot' + (lots > 1 ? 's' : '') + ' (' + strat + ') · ' + (entryVal >= 0 ? 'debit ' : 'credit ') + Math.abs(entryVal).toFixed(2) + '/unit · margin ' + usd(margin) + ' · fees ' + usd(fee) + ' · prices ' + legs[0].src);
       return { ok: true, p };
     }
-    function close(p, reason, settleSpot) {
+    function close(p, reason, settleSpot, manual) {
       let fee = 0, v;
       if (settleSpot !== undefined) {   // expiry settlement at intrinsic
         v = p.legs.reduce((a, l) => a + l.side * intrinsic(l.kind, settleSpot, l.K), 0);
@@ -143,10 +143,10 @@
       S.trades.push({ id: p.id, symbol: p.label, und: p.und, segment: p.seg, strategy: p.strat, entry: Math.abs(p.entryVal), exit: Math.abs(v), side: p.entryVal >= 0 ? 'debit' : 'credit', structure: p.entryVal >= 0 ? 'debit' : 'credit',
         dir: p.dir > 0 ? 'LONG' : p.dir < 0 ? 'SHORT' : 'NEUTRAL', lotSize: p.lot, spot0: p.spot0, spotExit: settleSpot !== undefined ? settleSpot : S.und[p.und].price,
         legs: p.legs.map(l => ({ act: l.side > 0 ? 'BUY' : 'SELL', exitAct: l.side > 0 ? 'SELL' : 'BUY', kind: l.kind, K: l.K, exp: l.exp, inPx: l.fill, outPx: l.out, how: l.how })), lots: p.lots, qty: p.lots,
-        pnl: net, pnlPct: p.margin > 0 ? net / p.margin : 0, r, fees: fee + p.entryFee, held: S.candleIdx - p.openCandle, reason, why: p.why || null, riskAmt: p.riskUnit > 0 ? p.riskUnit * p.lot * p.lots : null, openTs: p.openTs, closeTs: Date.now(), openCandle: p.openCandle, closeCandle: S.candleIdx, openDate: p.openDate, closeDate: S.date });
+        manual: manual ? true : undefined, pnl: net, pnlPct: p.margin > 0 ? net / p.margin : 0, r, fees: fee + p.entryFee, held: S.candleIdx - p.openCandle, reason, why: p.why || null, riskAmt: p.riskUnit > 0 ? p.riskUnit * p.lot * p.lots : null, openTs: p.openTs, closeTs: Date.now(), openCandle: p.openCandle, closeCandle: S.candleIdx, openDate: p.openDate, closeDate: S.date });
       if (S.trades.length > 1500) S.trades.shift();
       S.cooldown[p.und + '|' + p.strat] = S.candleIdx + 1;
-      learn(p.ctx, r);
+      if (!manual) learn(p.ctx, r);
       log('Executor', 'trade', 'CLOSE ' + p.label + ' · ' + reason + ' · net ' + usd(net) + ' (' + (r >= 0 ? '+' : '') + r.toFixed(2) + 'R)');
       if (net < 0 && !quiet) agent('Risk', 'closed ' + p.label + ' at a loss');
     }
@@ -337,10 +337,11 @@
         risk: { riskPerTrade: cfg.maxLossPerTradePct, maxPositionPct: cfg.maxMarginPct, maxPositions: cfg.maxPositions, haltDrawdown: cfg.haltDrawdown, feeRate: 0.0005, slippage: cfg.slippageFut },
         fno: { lots: Object.keys(UND).reduce((o2, k) => (o2[k] = UND[k].lot, o2), {}), vix: S.vix, vixPct: vixPct(), marginUsed: marginUsed(), freeMargin: equity() - marginUsed(), quoteSrc: S.quoteSrc, enabled: cfg.enabled } };
     }
+    function closeOne(id, reason) { const p = S.positions.find(x => x.id === id); if (!p) return null; close(p, reason || 'Manual exit', undefined, true); return S.trades[S.trades.length - 1]; }
     function closeAll(reason) { const n = S.positions.length; S.positions.slice().forEach(p => close(p, reason || 'manual')); return n; }
     if (!quiet) log('Supervisor', 'info', 'F&O bot online · paper account ' + usd(cfg.startBalance) + ' · ' + cfg.underlyings.join(', ') + ' · strategies: ' + cfg.enabled.join(', ') + ' · learning ' + (cfg.adaptive ? 'ON' : 'OFF'));
     cfg.underlyings.forEach(u => { if (S.und[u].candles.length >= 30) S.und[u].analysis = analysis(u); });
-    return { state: S, cfg, step, snapshot, metrics, learning, segmentStats, closeAll, quote, equity, expiries, exportLearn: () => JSON.parse(JSON.stringify({ arms: S.arms })) };
+    return { state: S, cfg, step, snapshot, metrics, learning, segmentStats, closeOne, closeAll, quote, equity, expiries, exportLearn: () => JSON.parse(JSON.stringify({ arms: S.arms })) };
   }
   function restore(state) { return create({ state }); }
   return { create, restore, UND, DEFAULTS, STRAT_LABEL, bs, expiries, lastTuesday, futPrice, ivModel };

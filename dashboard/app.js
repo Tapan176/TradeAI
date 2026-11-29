@@ -668,7 +668,7 @@ function acctOverview(d){
   return h+'<div style="margin-top:8px">'+notes.join(' ')+'</div>';
 }
 function acctPositions(d){var c=d.currency||'$',P=d.positions||[];
-  return '<div class="card"><h2>Open positions · '+P.length+'</h2>'+(P.length?P.map(function(p){var pc=p.pnl==null?'':p.pnl>0?'pos2':p.pnl<0?'neg2':'';return '<button class="pos" data-tk="book:'+esc(d.slot)+':'+esc(p.id)+'"><div class="row"><b>'+esc(p.side||'LONG')+' '+esc(p.name||p.symbol)+'</b><span class="num '+pc+'">'+(p.pnl==null?'–':(p.pnl>0?'+':p.pnl<0?'−':'')+c+num(Math.abs(p.pnl),Math.abs(p.pnl)<100?2:0))+(p.pnlPct!=null?' · '+(p.pnlPct*100).toFixed(2)+'%':'')+'</span></div><div class="sub num">in '+c+num(p.entry,2)+' · now '+(p.price==null?'–':c+num(p.price,2))+(p.stop!=null?' · stop '+num(p.stop,2):'')+(p.tp!=null?(p.tp>p.entry*3?' · no fixed target (exits on stop or signal)':' · target '+num(p.tp,2)):'')+(p.strategy?' · '+esc(tStrat(p.strategy)):'')+(p.openTs?' · opened '+istMs(p.openTs):'')+(p.legsText?' · '+esc(p.legsText):'')+'</div></button>'}).join(''):'<div class="sub">No open positions.</div>')+'</div>'}
+  return '<div class="card"><h2>Open positions · '+P.length+'</h2>'+(P.length?P.map(function(p){var pc=p.pnl==null?'':p.pnl>0?'pos2':p.pnl<0?'neg2':'';return '<button class="pos" data-tk="book:'+esc(d.slot)+':'+esc(p.id)+'"><div class="row"><b>'+esc(p.side||'LONG')+' '+esc(p.name||p.symbol)+'</b><span class="num '+pc+'">'+(p.pnl==null?'–':(p.pnl>0?'+':p.pnl<0?'−':'')+c+num(Math.abs(p.pnl),Math.abs(p.pnl)<100?2:0))+(p.pnlPct!=null?' · '+(p.pnlPct*100).toFixed(2)+'%':'')+'</span></div><div class="sub num">in '+c+num(p.entry,2)+' · now '+(p.price==null?'–':c+num(p.price,2))+(p.stop!=null?' · stop '+num(p.stop,2):'')+(p.tp!=null?(p.noTarget?' · no price target (exits on stop or signal)':' · target '+num(p.tp,2)):'')+(p.strategy?' · '+esc(tStrat(p.strategy)):'')+(p.openTs?' · opened '+istMs(p.openTs):'')+(p.legsText?' · '+esc(p.legsText):'')+'</div></button>'}).join(''):'<div class="sub">No open positions.</div>')+'</div>'}
 function acctTrades(d){var c=d.currency||'$',T=d.trades||[];
   return '<div class="card"><h2>Closed trades (IST)</h2>'+(T.length?'<div class="hint" style="margin-bottom:6px">Latest '+T.length+', newest first. Search, filters and CSV export are in <a href="#trades" data-tab="trades">Order history</a>.</div>'+T.map(function(t){var pc=t.pnl>0?'pos2':t.pnl<0?'neg2':'';return '<button class="pos" data-tk="book:'+esc(d.slot)+':'+esc(t.id)+'"><div class="row"><b>'+esc(t.dir)+' '+esc(t.symbol)+(t.legs?' <span class="mut">· '+t.legs+' legs</span>':'')+'</b><span class="num '+pc+'">'+(t.pnl>0?'+':t.pnl<0?'−':'')+c+num(Math.abs(t.pnl),Math.abs(t.pnl)<100?2:0)+(t.pnlPct!=null?' · '+(t.pnlPct*100).toFixed(2)+'%':'')+'</span></div><div class="sub num">'+istMs(t.openTs)+' → '+istMs(t.closeTs)+' · '+esc(tStrat(t.strategy))+' · '+esc(t.reason||'')+(t.fees?' · fees '+c+num(t.fees,2):'')+'</div></button>'}).join(''):'<div class="sub">No closed trades yet.</div>')+'</div>'}
 function acctLog(d){var G=d.log||[];
@@ -810,6 +810,7 @@ function actTab(){if(!$('#actroot')){$('#view').innerHTML='<div id="actroot"></d
 setInterval(function(){if(ui.tab==='activity'||(LED.open&&sheetOpen()))ledLoad(false);if(ui.tab==='activity'){var f=$('#tfresh');if(f)f.innerHTML=freshLine()}},2000);
 document.addEventListener('click',function(e){var t=e.target;if(!t.closest)return;var x;
   if((x=t.closest('[data-tk]'))){e.preventDefault();e.stopPropagation();openTrade(x.getAttribute('data-tk'));return}
+  if((x=t.closest('[data-texit]'))){e.preventDefault();e.stopPropagation();exitTrade(x.getAttribute('data-texit'));return}
   if((x=t.closest('[data-tchart]'))){closeTrade();LAB.ch.sym=x.getAttribute('data-tchart');LAB.ch.data=null;goTab('charts');try{chLoad(true)}catch(er){}return}
   if(ui.tab!=='activity')return;
   if((x=t.closest('[data-actk]'))){APP.actk=x.getAttribute('data-actk');LED.limit=60;try{localStorage.setItem('paperbot4:actk',APP.actk)}catch(er){}actScaffold();actPaint(true);return}
@@ -820,6 +821,26 @@ document.addEventListener('change',function(e){if(e.target&&e.target.id==='tacct
 document.addEventListener('input',function(e){if(e.target&&e.target.id==='tsearch'){APP.tq=e.target.value;LED.limit=60;actPaint(true)}});
 
 /* ---------- one trade, everything known about it ---------- */
+var EXITRULE={trendvote:'The trend vote falls to 4 of 14 or lower (checked at the daily close)',libvote:'The library vote falls to 30% or lower (daily close)',breakout:'Price closes below the 10-candle low',trend:'The fast average crosses below the slow one',donchian55:'Price closes below the 20-candle low',core:'Price closes more than 1.5% below its 200-candle average',trendhold:'Price closes below its 200-candle average',meanrev:'Price returns to its middle band, or RSI recovers above 55'};
+/* manual exit of one trade: confirm, ask for the admin token, let the server decide whether a real price is available */
+function exitBlock(t){
+  var x=LED.exit&&LED.exit.key===t.key?LED.exit:{},why=t.cantExit;
+  return '<div class="texit"><button class="danger" data-texit="'+esc(t.key)+'"'+(x.busy||why?' disabled':'')+'>'+(x.busy?'Closing…':'Exit this trade now')+'</button>'+
+    (x.msg?'<div class="neg2" role="alert">'+esc(x.msg)+'</div>':'')+
+    '<div class="hint">'+(why?'Not possible right now: '+esc(why):'Fills at the latest price the bot has'+(t.priceAge!=null?' ('+t.priceAge+'s old)':'')+', with slippage and fees. The bot may buy this symbol again after its cool-down.')+'</div></div>';
+}
+function exitTrade(key){
+  var t=ledFind(key);if(!t||!ledIsOpen(t)||(LED.exit&&LED.exit.busy))return;
+  if(!window.confirm('Exit '+(t.side==='SHORT'?'SELL':'BUY')+' '+tName(t.name)+' now?\n\nLatest price '+tPx(t.cur,t.price)+'\nProfit / loss about '+tMoney(t.cur,t.pnl)+' before the exit costs.\n\nThis cannot be undone.'))return;
+  var tk=labToken();if(!tk)return;
+  LED.exit={key:key,busy:true};tradeSheetPaint();
+  var fail=function(m){LED.exit={key:key,msg:m};ledLoad(true);tradeSheetPaint()};
+  fetch('/api/trade/close',{method:'POST',headers:{'x-admin-token':tk,'Content-Type':'application/json'},body:JSON.stringify({key:key})}).then(function(r){
+    if(r.status===401){try{sessionStorage.removeItem('pbtoken')}catch(e){}}
+    return r.json().then(function(j){if(!r.ok||!j.ok){fail(r.status===401?'Wrong or missing admin token (ADMIN_TOKEN on Render).':(j.error||'The server refused ('+r.status+').'));return}
+      LED.exit=null;say('Closed '+tName(j.trade.name)+' · '+tMoney(j.trade.cur,j.trade.pnl));LED.busy=false;ledLoad(true);PRO.fundsAt=0;if(LAB.acct)acctLoad(LAB.acct,true);if(t.kind==='lab')labFetch()});
+  }).catch(function(){fail('No reply from the server. Check the trade list before trying again.')});
+}
 function sheetOpen(){var d=$('#drw');return !!(d&&d.classList.contains('on'))}
 function openTrade(k){LED.open=k;LED.sheetH=null;try{if(!(history.state&&history.state.tsheet))history.pushState({tsheet:1},'')}catch(e){}drawer('<div class="skel" style="height:220px;margin-top:12px"></div>');tradeSheetPaint();ledLoad(!ledFind(k))}
 function closeTrade(){LED.open=null;closeDrawer()}
@@ -837,12 +858,17 @@ function tradeSheetPaint(){
   head('Position');row('Account',esc(t.acctName));row('Status',open?'Open':'Closed');if(t.strategy)row('Strategy',esc(tStrat(t.strategy)));row('Quantity',esc(tQty(t)));
   row(t.margin!=null?'Margin blocked':'Amount invested',t.notional!=null?(t.cur+num(t.notional,2)):null);
   head('Prices');row('Entry',tPx(t.cur,t.entry));row(open?'Current':'Exit',tPx(t.cur,open?t.price:t.exit));row('Stop',t.stop!=null?tPx(t.cur,t.stop):null);
-  row('Target',t.target==null?(t.kind==='lab'?'none':null):t.target>t.entry*3?'no fixed target (exits on stop or signal)':tPx(t.cur,t.target));
+  row('Price target',t.noTarget?'none: this trade exits on its stop or signal':t.target==null?(t.kind==='lab'?'none':null):tPx(t.cur,t.target));
   if(!open&&t.stop!=null&&t.entry)row('Move captured',tPct((t.side==='SHORT'?-1:1)*(t.exit/t.entry-1)));
   head('Result');row(open?'Profit / loss now':'Net profit / loss','<span class="'+c+'">'+tMoney(t.cur,t.pnl)+(t.pnlPct!=null?' ('+tPct(t.pnlPct)+')':'')+'</span>');
   if(t.gross!=null)row('Before fees',tMoney(t.cur,t.gross));row(open?'Fees paid so far':'Fees and charges',t.fees!=null?t.cur+num(t.fees,2):null);
   row('Planned risk (1R)',t.risk!=null?t.cur+num(t.risk,2):null);row('Result in R',t.r!=null&&isFinite(t.r)?(t.r>0?'+':'')+t.r.toFixed(2)+'R':null);
   if(t.mfeR!=null){row('Best point reached','+'+t.mfeR.toFixed(2)+'R');row('Worst point reached','−'+Math.abs(t.maeR).toFixed(2)+'R')}
+  if(open){head('How this trade will close');
+    if(t.stop!=null&&t.price)row(t.stop0!=null&&t.stop>t.stop0*1.0001?'Trailing stop now':'Stop now',tPx(t.cur,t.stop)+' ('+Math.abs((t.price-t.stop)/t.price*100).toFixed(1)+'% away)');
+    if(t.stop0!=null&&Math.abs(t.stop-t.stop0)>Math.abs(t.stop0)*0.0001)row('Stop at entry',tPx(t.cur,t.stop0)+' (has moved '+(t.stop>t.stop0?'up':'down')+')');
+    var rule=t.kind==='lab'?'Stop, target or 48 candles'+(t.book==='IN'?', and flat at 15:15':''):t.acct==='fno'?'Stop or target value, a trend change, or expiry':EXITRULE[t.strategy];
+    if(rule)row('Or when',esc(rule));if(t.vote!=null)row(t.strategy==='libvote'?'Library vote now':'Trend vote now',t.strategy==='libvote'?Math.round(t.vote*100)+'%':Math.round(t.vote*14)+' of 14');}
   head('Time (IST)');row('Opened',tWhen(t.openTs));if(!open)row('Closed',tWhen(t.closeTs));row(open?'Held so far':'Held for',t.openTs?tDur((open?Date.now():t.closeTs)-t.openTs):null);
   head('Why');row('Why it was opened',t.why?esc(t.why):null);if(!open)row('Why it was closed',t.exitReason?esc(t.exitReason):null);
   if(t.conf!=null)row('Signal confidence',Math.round(t.conf*100)+'%');if(t.regime)row('Trend at entry',esc(t.regime));
@@ -854,6 +880,7 @@ function tradeSheetPaint(){
   var h='<div class="row"><span class="tn"><i class="tside '+(t.side==='SHORT'?'s':t.side==='LONG'?'l':'')+'">'+esc(t.side==='LONG'?'BUY':t.side==='SHORT'?'SELL':'SPREAD')+'</i><b style="font-size:17px">'+esc(tName(t.name))+'</b></span><button id="drwx" style="min-height:36px">Close ✕</button></div>'+
     '<div class="tbig '+c+'">'+tMoney(t.cur,t.pnl)+'<small> '+tPct(t.pnlPct)+'</small></div>'+rows.join('')+legs+
     (old?'<div class="hint" style="margin-top:10px">Trades opened before this update did not save their entry reason, so it cannot be shown for them.</div>':'')+
+    (open?exitBlock(t):'')+
     '<div class="fbtns" style="margin-top:14px">'+(cs?'<button data-tchart="'+esc(cs)+'">Open chart</button>':'')+'<button '+(t.kind==='lab'?'data-tab="bot" data-bot="'+esc(t.acct)+'" data-botmk-go="'+t.book+'"':'data-tab="acct" data-acct="'+esc(t.acct)+'"')+'>Open account</button></div>';
   if(LED.sheetH!==h){LED.sheetH=h;var sc=body.parentNode?body.parentNode.scrollTop:0;body.innerHTML=h;if(body.parentNode)body.parentNode.scrollTop=sc}
 }
@@ -864,10 +891,17 @@ function tradeSheetPaint(){
 '.trow{display:flex;gap:10px;justify-content:space-between;width:100%;text-align:left;border:0;border-top:1px solid var(--line);background:none;color:var(--ink);font:inherit;padding:11px 12px}.trow:first-child{border-top:0}.trow:active{background:var(--chip)}.trow .tl{min-width:0;flex:1}.trow small{display:block;font-size:12px;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.trow .tr{flex:0 0 auto;text-align:right}.trow .tr b{display:block;font-size:15px;font-variant-numeric:tabular-nums}.trow .tr small.pos2{color:'+POS+'}.trow .tr small.neg2{color:'+NEG+'}'+
 '.tn{display:flex;align-items:center;gap:7px;min-width:0}.tn b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.tside{flex:0 0 auto;font-style:normal;font-size:10px;font-weight:800;border-radius:5px;padding:2px 5px;background:var(--chip);color:var(--ink2)}.tside.l{background:rgba(42,120,214,.18);color:#3b8ae6}.tside.s{background:rgba(213,94,0,.18);color:#e0720f}'+
 '.tbig{font-size:28px;font-weight:800;font-variant-numeric:tabular-nums;margin:10px 0 2px}.tbig small{font-size:14px;font-weight:650}.tsec{margin:16px 0 4px;font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--ink2)}.tkv{display:flex;justify-content:space-between;gap:14px;padding:6px 0;border-top:1px solid var(--line);font-size:13.5px}.tkv span{color:var(--ink2);flex:0 0 auto;max-width:55%}.tkv b{font-weight:600;text-align:right;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}'+
+'.texit{margin-top:18px;display:grid;gap:8px}.texit .danger{min-height:46px;font-weight:800;border-radius:12px;border:1px solid #e0720f;background:rgba(224,114,15,.14);color:#ffa04d;font-size:15px}.texit .danger:disabled{opacity:.45}'+
 'button.pos{display:block;width:100%;text-align:left;font:inherit;color:inherit;background:none;border-left:0;border-right:0;border-bottom:0}';
 document.head.appendChild(st)})();
 
 /* ================= Home: what you own, what needs attention, what is happening ================= */
+function capitalHtml(){
+  var F=PRO.funds,B=F&&F.books?F.books.filter(function(b){return !b.practice&&b.ready&&b.equity>0}):[];if(!B.length)return '';
+  return '<div class="acsec"><h3>Capital in use</h3><span>paper books</span></div><div class="card hud">'+B.map(function(b){var use=Math.max(0,Math.min(1,1-b.cash/b.equity)),full=use>=0.92;
+    return '<button class="hudr'+(full?' full':'')+'" data-tab="acct" data-acct="'+esc(b.slot)+'" style="width:100%;text-align:left;background:none;border-left:0;border-right:0;border-bottom:0;color:inherit;font:inherit;min-height:0"><b>'+esc(slotShort(b.label))+'</b><span>'+Math.round(use*100)+'% · '+(b.open||0)+' open · '+money(b.currency,Math.max(0,b.cash))+' free</span><i class="hudm"><i style="width:'+(use*100).toFixed(1)+'%"></i></i></button>'}).join('')+
+    '<div class="hint" style="margin-top:6px">An account near 100% cannot buy a new signal until a position closes. Open a position to exit it yourself, or set an invested limit in the account\'s Settings.</div></div>';
+}
 function attention(){
   var a=[],L=LAB.d,F=PRO.funds;
   if(F&&F.books)F.books.forEach(function(b){if(b.practice)return;if(!b.ready)a.push(['warn',slotShort(b.label)+' is not running','acct',b.slot]);else if(b.halted)a.push(['crit',slotShort(b.label)+' halted by its drawdown limit','acct',b.slot])});
@@ -883,6 +917,7 @@ homePaint=function(){
   var all=accounts(),T={},h='',c0=nseClock();all.forEach(function(a){if(a.eq==null)return;var t=T[a.cur]||(T[a.cur]={e:0,s:0,n:0,a:[]});t.e+=a.eq;t.s+=a.start;t.n++;t.a.push(a)});
   h+='<div class="actot">'+(Object.keys(T).length?Object.keys(T).map(function(c){var t=T[c],pl=t.e-t.s;return '<button class="x" data-tab="bots" data-acmk-go="'+(c==='₹'?'IN':'USD')+'" style="text-align:left;font:inherit;color:inherit"><div class="k">All '+(c==='₹'?'rupee':'dollar')+' accounts · '+t.n+'</div><div class="v">'+money(c,t.e)+'</div><div class="p '+plCls(pl)+'">'+(pl>=0?'+':'−')+c+num(Math.abs(pl),Math.abs(pl)<100?2:0)+' · return '+plPct(wpct(t.a))+'</div></button>'}).join(''):'<div class="skel" style="height:90px"></div><div class="skel" style="height:90px"></div>')+'</div>';
   h+='<div class="chips" style="margin:0 0 12px"><span class="cp"><span class="dot '+(c0.open?'on':'warn')+'" style="margin:0"></span>India '+(c0.open?'open':'closed')+'</span><span class="cp"><span class="dot on" style="margin:0"></span>Crypto 24×7</span><span class="cp"><span class="dot '+(liveFresh()?'on':'warn')+'" style="margin:0"></span>'+(liveFresh()?'Live updates':'Updating every few seconds')+'</span></div>';
+  h+=capitalHtml();
   var at=attention();
   if(at.length)h+='<div class="acsec"><h3>Needs attention</h3><span>'+at.length+'</span></div><div class="aclist">'+at.map(function(x){return '<button class="acr" data-tab="'+x[2]+'"'+(x[3]?' data-acct="'+esc(x[3])+'"':'')+'><span class="dot '+x[0]+'" style="margin:0 4px"></span><span class="m"><b style="white-space:normal">'+esc(x[1])+'</b></span><span class="chev">›</span></button>'}).join('')+'</div>';
   ledLoad(false);var ps=LED.d?LED.d.open.slice().sort(function(a,b){return Math.abs(b.pnlPct||0)-Math.abs(a.pnlPct||0)}).slice(0,5):[];
@@ -915,4 +950,43 @@ document.addEventListener('toggle',function(e){var d=e.target;if(d&&d.getAttribu
 'details.fold{border:1px solid var(--line);border-radius:16px;background:var(--card);margin-top:8px;overflow:hidden}details.fold>summary{list-style:none;cursor:pointer;padding:14px;font-weight:700;font-size:14px;display:flex;justify-content:space-between;align-items:center}details.fold>summary::-webkit-details-marker{display:none}details.fold>summary:after{content:"＋";color:var(--ink2);font-weight:500}details.fold[open]>summary:after{content:"－"}details.fold>.card,details.fold>div>.card{border:0;border-top:1px solid var(--line);border-radius:0;margin:0!important}'+
 '.fundlink{width:100%}.bpback{cursor:pointer}'+
 (SERVER?'#ctrl #pp,#ctrl #ca,#ctrl #rs{display:none!important}#ctrl .msel select{font-weight:650}':'');document.head.appendChild(st)})();
+/* ================= Look: a dark "trading terminal" theme (and a crisp light one). Loaded last so it restyles every screen. ================= */
+(function(){
+var dark='--bg:#050a13;--card:#0a1322;--ink:#e9f4ff;--ink2:#9fb6d0;--mut:#728aa8;--line:#1a2c47;--grid:#12213a;--chip:#0f1e35;--acc:#27d3f5;--acc2:#7c6cff;--glow:rgba(39,211,245,.20);--wash:rgba(39,211,245,.055);--glass:rgba(7,14,26,.82)';
+var light='--bg:#eef3f9;--card:#ffffff;--ink:#0b1626;--ink2:#47607d;--mut:#6f86a1;--line:#d5e0ec;--grid:#e6edf5;--chip:#e8eff7;--acc:#0786b0;--acc2:#5546d6;--glow:rgba(7,134,176,.16);--wash:rgba(7,134,176,.05);--glass:rgba(255,255,255,.86)';
+var st=document.createElement('style');st.id='fxtheme';st.textContent=[
+':root{'+light+'}',':root[data-theme=dark]{'+dark+'}','@media(prefers-color-scheme:dark){:root:not([data-theme=light]){'+dark+'}}',
+'body{background-color:var(--bg);background-image:radial-gradient(900px 420px at 85% -10%,var(--glow),transparent 70%),radial-gradient(700px 380px at -10% 12%,rgba(124,108,255,.12),transparent 70%),linear-gradient(var(--wash) 1px,transparent 1px),linear-gradient(90deg,var(--wash) 1px,transparent 1px);background-size:auto,auto,32px 32px,32px 32px;background-attachment:fixed}',
+/* panels */
+'#view .card,.card,.kpi,.bpt,.actot .x,.hc,.aclist,.bcard,.slotc,.fa,details.fold,#sbsum,.texit+*{background:linear-gradient(155deg,var(--wash),transparent 46%),var(--card);border-color:var(--line);box-shadow:0 1px 0 rgba(255,255,255,.03) inset,0 10px 28px -18px rgba(0,0,0,.65)}',
+'.card,.actot .x,.hc{position:relative}',
+'.card:before,.actot .x:before,.hc:before{content:"";position:absolute;left:16px;right:55%;top:-1px;height:1px;background:linear-gradient(90deg,var(--acc),transparent);opacity:.75;pointer-events:none}',
+'#view .card h2,.sect h3{display:flex;align-items:center;gap:8px;text-transform:uppercase;letter-spacing:1.1px;font-size:11.5px}',
+'#view .card h2:before{content:"";width:3px;height:12px;border-radius:2px;background:linear-gradient(var(--acc),var(--acc2));box-shadow:0 0 8px var(--acc)}',
+'.acsec h3{letter-spacing:.2px}.acsec h3:after{content:"";display:inline-block;width:26px;height:2px;margin-left:8px;vertical-align:middle;background:linear-gradient(90deg,var(--acc),transparent)}',
+/* numbers read like instruments */
+'.actot .v,.tbig,.bpt .v,.hc .big,.kpi .v,.mid.num,.chq .num{letter-spacing:-.4px;font-variant-numeric:tabular-nums;text-shadow:0 0 18px var(--glow)}',
+'.actot .k,.bpt .k,.kpi .l,.lbl{text-transform:uppercase;letter-spacing:.9px;font-size:10.5px}',
+/* header and navigation as glass */
+'#topbar,#bnav{background:var(--glass);-webkit-backdrop-filter:blur(14px) saturate(1.3);backdrop-filter:blur(14px) saturate(1.3)}',
+'#topbar{border-bottom:1px solid var(--line);box-shadow:0 1px 0 var(--glow)}#bnav{border-top:1px solid var(--line);box-shadow:0 -8px 24px -16px var(--glow)}',
+'#appbar .logo,.sbh .logo{background:linear-gradient(135deg,var(--acc),var(--acc2));color:#03111c;box-shadow:0 0 16px var(--glow),0 0 0 1px rgba(255,255,255,.12) inset}',
+'#appbar b{letter-spacing:.6px}#appbar small .dot.on{box-shadow:0 0 0 0 var(--acc);animation:fxping 2s infinite}@keyframes fxping{0%{box-shadow:0 0 0 0 rgba(12,200,110,.55)}70%{box-shadow:0 0 0 7px rgba(12,200,110,0)}100%{box-shadow:0 0 0 0 rgba(12,200,110,0)}}',
+'#bnav button.on,#bnav button[aria-current=page]{color:var(--acc)}#bnav button.on svg{filter:drop-shadow(0 0 6px var(--acc));stroke:var(--acc)}#bnav button.on:before,#bnav button[aria-current=page]:before{background:linear-gradient(90deg,var(--acc),var(--acc2))}',
+/* selected controls */
+'#subnav button.on,.acfil button.on,.bpsub button.on,.seg button.on,.chbar button.on,.chpanel button.on,.tabs button.on,button.chip.on,.chbar .seg button.on{background:linear-gradient(135deg,var(--acc),var(--acc2));color:#03111c;border-color:transparent;box-shadow:0 0 14px var(--glow);font-weight:750}',
+'.tseg{background:var(--chip)}.tseg button.on{background:linear-gradient(135deg,var(--wash),transparent),var(--card);box-shadow:0 0 0 1px var(--acc),0 0 16px var(--glow);color:var(--acc)}',
+'button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-offset:1px}input:focus,select:focus{border-color:var(--acc)}',
+/* lists and sheets */
+'.trow,.acr{transition:background .15s}.trow:active,.acr:active{background:var(--wash)}',
+'.tside.l{background:rgba(39,160,245,.16);color:#47b4ff;box-shadow:0 0 0 1px rgba(71,180,255,.35) inset}.tside.s{box-shadow:0 0 0 1px rgba(224,114,15,.4) inset}',
+'#drw .sheet{background:linear-gradient(180deg,var(--wash),transparent 180px),var(--card);border-color:var(--line);box-shadow:0 -18px 50px -20px var(--glow)}',
+/* capital meter */
+'.hud{padding:12px 14px}.hudr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;padding:8px 0;border-top:1px solid var(--line)}.hudr:first-of-type{border-top:0}.hudr b{font-size:13.5px}.hudr span{font-size:12px;color:var(--ink2);font-variant-numeric:tabular-nums;text-align:right}.hudm{grid-column:1/-1;height:6px;border-radius:4px;background:var(--chip);overflow:hidden}.hudm i{display:block;height:100%;border-radius:4px;background:linear-gradient(90deg,var(--acc),var(--acc2));box-shadow:0 0 10px var(--acc)}.hudr.full .hudm i{background:linear-gradient(90deg,#f0a020,#eb6834);box-shadow:0 0 10px #eb6834}',
+/* no accidental selection on touch screens: Android Chrome opens its search panel for selected or tapped page text */
+'@media(pointer:coarse){html,body{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}input,textarea,[contenteditable="true"]{-webkit-user-select:text;user-select:text;-webkit-touch-callout:default}}',
+'@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}'
+].join('\n');document.head.appendChild(st);
+var m=document.querySelector('meta[name=theme-color]');if(m)m.setAttribute('content','#050a13');
+})();
 APPREADY=true;(function(){var h=hashTab();if(h&&TABS.some(function(t){return t[0]===h}))ui.tab=h})();renderTabs();try{render()}catch(e){}

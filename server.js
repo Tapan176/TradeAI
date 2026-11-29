@@ -230,12 +230,37 @@ function holdNow(b) {   // value of just holding Nifty 50 from the start of the 
 const slots = {};
 function mkSlot(name) { return slots[name] = { name, bot: null, paused: false, clients: new Set(), note: '', failStreak: 0, lastPollOk: 0, extra: {}, feed: '' }; }
 
+/* ---------- one-time fresh start ----------
+ * Restarts every paper account (and the AI Lab) once with small amounts, so they can be judged at that size. It runs for any saved
+ * state that does not carry this id. The old state is archived first and is replaced only after a new account was built from live
+ * data; if the data feed fails, the old account keeps running and it is tried again later. Change the id to repeat it; set the env
+ * var FRESH_START=off to disable. */
+const FRESH = process.env.FRESH_START === 'off' ? null : { id: '2026-11-29-small-capital', amounts: { nse: 100000, fno: 50000, instocks: 100000, gstocks: 1000, macro: 500, india: 100000, crypto: 500 }, lab: { IN: 50000, CRYPTO: 500 } };
+async function freshStart(n) {
+  const s = slots[n];
+  if (!FRESH || n === 'practice' || !s || !s.bot || s.bot.state.epoch === FRESH.id || s.resetting || Date.now() - (s.resetTried || 0) < 10 * 60e3) return false;
+  s.resetting = true; s.resetTried = Date.now();
+  try {
+    const next = { name: n, bot: null, paused: s.paused, clients: new Set(), note: '', failStreak: 0, lastPollOk: 0, extra: {}, feed: '', startAmount: FRESH.amounts[n] };
+    await DEFS[n].init(next, true);
+    const why = !next.bot ? (next.note || 'no data') : n === 'crypto' && next.bot.state.feed.mode !== 'live' ? 'no live crypto feed'
+      : STOCK_DEFS[n] && Object.keys(next.bot.state.symbols).length < 0.8 * Object.keys(s.bot.state.symbols).length ? 'the feed returned too few symbols' : null;
+    if (why) { console.log('fresh start postponed for', n, '-', why); s.freshNote = why; return false; }
+    await persist('archive-' + n + '-' + FRESH.id, s.bot.state);                       // keep the old record before replacing it
+    next.bot.state.epoch = FRESH.id; next.bot.state.freshAt = Date.now();
+    Object.assign(s, { bot: next.bot, feed: next.feed, extra: next.extra, lastBucket: 0, lastPollOk: 0, note: '', freshNote: null, failStreak: 0 });
+    await persist(n, s.bot.state); push(s);
+    console.log('fresh start done for', n, 'with', FRESH.amounts[n]); return true;
+  } catch (e) { console.error('fresh start', n, e.message); s.freshNote = e.message; return false; }
+  finally { s.resetting = false; }
+}
+
 async function initIndia(sl, fresh) {
   const saved = fresh ? null : await restore('india');
   if (saved && saved.v === 2) { sl.bot = PB.restoreBot(saved); sl.bot.state.cfg.adaptive = LEARN; return; }
   let hist; try { hist = await feeds.yahooHistory(); } catch (e) { sl.note = 'Yahoo unavailable: ' + e.message; return; }
   if (!Object.keys(hist).every(k => hist[k].length >= 210)) { sl.note = 'Yahoo returned too little history'; return; }
-  const cfg = Object.assign({}, PB.PRESETS.india, { adaptive: LEARN, startBalance: +process.env.START_BALANCE_INDIA || 10000, warmupCandles: 260 });
+  const cfg = Object.assign({}, PB.PRESETS.india, { adaptive: LEARN, startBalance: sl.startAmount || +process.env.START_BALANCE_INDIA || 100000, warmupCandles: 260 });
   const warm = (LIVE_WARM && slots.practice && slots.practice.bot) ? slots.practice.bot.exportLearn() : null;
   sl.bot = PB.createBot({ cfg, history: hist, warm });
   sl.bot.state.feed = { mode: 'live', name: 'yahoo', note: 'live Yahoo Finance · NSE ETFs · daily bars' + (warm ? ' · warm-started from practice' : '') };
@@ -262,7 +287,7 @@ async function initNse(sl, fresh) {
   const H = 259, n = D.dates.length, last = D.dates[n - 1], hist = {};
   const bridge = q.prevDate && q.prevDate > last;     // add NSE's previous close as one bridging bar if replay data is older than that
   D.syms.forEach(id => { const a = D.C[id].slice(n - H, n).map(c => ({ o: c, h: c, l: c, c })); if (bridge) a.push({ o: q.prev[id], h: q.prev[id], l: q.prev[id], c: q.prev[id] }); else a.unshift({ o: D.C[id][n - H - 1], h: D.C[id][n - H - 1], l: D.C[id][n - H - 1], c: D.C[id][n - H - 1] }); hist[id] = a; });
-  const cfg = Object.assign({}, PB.PRESETS.indices, { adaptive: LEARN, scanLib: true, symbols: D.syms.map(id => ({ id, price: 1, vol: 0.01 })) });
+  const cfg = Object.assign({}, PB.PRESETS.indices, { adaptive: LEARN, scanLib: true, symbols: D.syms.map(id => ({ id, price: 1, vol: 0.01 })) }, sl.startAmount ? { startBalance: sl.startAmount } : {});
   const warm = (LIVE_WARM && slots.practice && slots.practice.bot) ? slots.practice.bot.exportLearn() : null;
   sl.bot = PB.createBot({ seed: 11, cfg, history: hist, warm });
   sl.bot.state.feed = { mode: 'live', name: 'nse', note: 'live NSE index feed · 24 indices · daily bars · history to ' + last + (bridge ? ' + ' + q.prevDate + ' close' : '') + (warm ? ' · warm-started from practice' : '') };
@@ -289,7 +314,7 @@ async function initFno(sl, fresh) {
   if (!NSE_IDS.size && loadReplay()) NSE_IDS = new Set(loadReplay().syms);
   let q; try { q = await feeds.nseIndices(); } catch (e) { sl.note = 'NSE feed unavailable (needed for spot + India VIX): ' + e.message; return; }
   const hist = {}; FNO_UNDS.forEach(u => { hist[u] = H[u].map(b => ({ o: b.o, h: b.h, l: b.l, c: b.c })); const id = FNO.UND[u].idx; if (q.prevDate && q.prevDate > H[u][H[u].length - 1].d && q.prev[id]) hist[u].push({ o: q.prev[id], h: q.prev[id], l: q.prev[id], c: q.prev[id] }); });
-  sl.bot = FNO.create({ cfg: { adaptive: LEARN, underlyings: FNO_UNDS, startBalance: +process.env.START_BALANCE_FNO || 1000000 }, history: hist, vixHist: H.VIX.map(x => x.c), date: istNow().date });
+  sl.bot = FNO.create({ cfg: { adaptive: LEARN, underlyings: FNO_UNDS, startBalance: sl.startAmount || +process.env.START_BALANCE_FNO || 50000 }, history: hist, vixHist: H.VIX.map(x => x.c), date: istNow().date });
   sl.bot.state.vix = q.vix || H.VIX[H.VIX.length - 1].c;
 }
 async function tickFno(sl) {
@@ -321,9 +346,9 @@ const MACRO_SYMS = (process.env.MACRO || 'GC=F,SI=F,HG=F,PL=F,CL=F,BZ=F,NG=F,INR
 const MACRO_NAME = { 'GC=F': 'Gold', 'SI=F': 'Silver', 'HG=F': 'Copper', 'PL=F': 'Platinum', 'CL=F': 'WTI crude', 'BZ=F': 'Brent crude', 'NG=F': 'Natural gas', 'INR=X': 'USD/INR', 'EURUSD=X': 'EUR/USD', 'GBPUSD=X': 'GBP/USD', 'USDJPY=X': 'USD/JPY', 'AUDUSD=X': 'AUD/USD', 'DX-Y.NYB': 'US Dollar Index', '^GSPC': 'S&P 500', '^IXIC': 'Nasdaq Comp', '^DJI': 'Dow Jones', '^RUT': 'Russell 2000', '^FTSE': 'FTSE 100', '^GDAXI': 'DAX', '^N225': 'Nikkei 225', '^HSI': 'Hang Seng', '^STOXX50E': 'Euro Stoxx 50' };
 const macroSeg = id => /=F$/.test(id) ? 'COMM' : (/=X$|^DX-/.test(id) ? 'FX' : 'WORLD');
 const STOCK_DEFS = {
-  macro:    { label: 'Commodities · FX · Global indices (live)', cur: '$', syms: MACRO_SYMS, yh: id => id, tz: 'UTC', open: 0, close: 24 * 60, evalAt: 21 * 60 + 30, start: +process.env.START_BALANCE_MACRO || 20000, integer: false, fee: 0.0005, cfg: { maxPositions: 8, sizePct: 0.12 } },
-  instocks: { label: 'India stocks · NSE (live)', cur: '₹', syms: IN_STOCKS, yh: id => id + '.NS', tz: 'Asia/Kolkata', open: 9 * 60 + 15, close: 15 * 60 + 30, evalAt: 15 * 60 + 20, start: +process.env.START_BALANCE_INSTOCKS || 500000, integer: true, fee: 0.0006, cfg: { maxPositions: 20, sizePct: 0.06 } },
-  gstocks:  { label: 'Global stocks · US-listed (live)', cur: '$', syms: G_STOCKS, yh: id => id, tz: 'America/New_York', open: 9 * 60 + 30, close: 16 * 60, evalAt: 15 * 60 + 40, start: +process.env.START_BALANCE_GSTOCKS || 20000, integer: false, fee: 0.0005, cfg: { maxPositions: 25, sizePct: 0.05 } }
+  macro:    { label: 'Commodities · FX · Global indices (live)', cur: '$', syms: MACRO_SYMS, yh: id => id, tz: 'UTC', open: 0, close: 24 * 60, evalAt: 21 * 60 + 30, start: +process.env.START_BALANCE_MACRO || 500, integer: false, fee: 0.0005, cfg: { maxPositions: 8, sizePct: 0.12 } },
+  instocks: { label: 'India stocks · NSE (live)', cur: '₹', syms: IN_STOCKS, yh: id => id + '.NS', tz: 'Asia/Kolkata', open: 9 * 60 + 15, close: 15 * 60 + 30, evalAt: 15 * 60 + 20, start: +process.env.START_BALANCE_INSTOCKS || 100000, integer: true, fee: 0.0006, cfg: { maxPositions: 10, sizePct: 0.10 } },   // Rs 10,000 a position buys nearly every share in the list
+  gstocks:  { label: 'Global stocks · US-listed (live)', cur: '$', syms: G_STOCKS, yh: id => id, tz: 'America/New_York', open: 9 * 60 + 30, close: 16 * 60, evalAt: 15 * 60 + 40, start: +process.env.START_BALANCE_GSTOCKS || 1000, integer: false, fee: 0.0005, cfg: { maxPositions: 10, sizePct: 0.10 } }
 };
 function localClock(tz) {
   const p = {}; new Intl.DateTimeFormat('en-US', { timeZone: tz, hour12: false, weekday: 'short', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).formatToParts(new Date()).forEach(x => { p[x.type] = x.value; });
@@ -337,7 +362,7 @@ async function initStocks(sl, fresh) {
   const hist = {}; D.syms.forEach((id, i) => { if (got[i] && got[i].bars.length >= 210) hist[id] = got[i].bars.slice(-300); });
   const ids = Object.keys(hist);
   if (ids.length < 5) { sl.note = 'Yahoo returned history for only ' + ids.length + '/' + D.syms.length + ' symbols (blocked or rate-limited)'; return; }
-  const cfg = Object.assign({}, PB.PRESETS.indices, { scanLib: true, currency: D.cur, integerQty: D.integer, startBalance: D.start, feeRate: D.fee, slippage: 0.0005, adaptive: LEARN, cashYieldPa: 0.04, maxConsecLosses: 999, cooldownCandles: 3 }, D.cfg,
+  const cfg = Object.assign({}, PB.PRESETS.indices, { scanLib: true, currency: D.cur, integerQty: D.integer, startBalance: sl.startAmount || D.start, feeRate: D.fee, slippage: 0.0005, adaptive: LEARN, cashYieldPa: 0.04, maxConsecLosses: 999, cooldownCandles: 3 }, D.cfg,
     { symbols: ids.map(id => ({ id, price: 1, vol: 0.015 })), warmupCandles: 250 });
   sl.bot = PB.createBot({ seed: 21, cfg, history: hist });
   sl.bot.state.feed = { mode: 'live', name: 'yahoo', note: 'live Yahoo Finance · ' + ids.length + ' stocks (' + (D.syms.length - ids.length) + ' skipped: no data) · daily bars' };
@@ -363,13 +388,13 @@ async function initCrypto(sl, fresh) {
     try {
       const hist = await feeds[f + 'History']();
       if (CRYPTO.every(p => hist[p] && hist[p].length >= 100)) {
-        const cfg = { startBalance: +process.env.START_BALANCE_CRYPTO || 20, adaptive: LEARN, symbols: CRYPTO.map(id => ({ id, price: 1, vol: 0.002 })) };
+        const cfg = { startBalance: sl.startAmount || +process.env.START_BALANCE_CRYPTO || 500, adaptive: LEARN, symbols: CRYPTO.map(id => ({ id, price: 1, vol: 0.002 })) };
         sl.bot = PB.createBot({ cfg, history: hist }); sl.feed = f; sl.kick = true;
         sl.bot.state.feed = { mode: 'live', name: f, note: 'live ' + f + ' · ' + GRAN / 60 + 'm candles' }; return;
       }
     } catch (e) { sl.note = f + ' unavailable: ' + e.message; }
   }
-  sl.bot = PB.createBot({ cfg: { startBalance: +process.env.START_BALANCE_CRYPTO || 20, adaptive: LEARN } }); sl.feed = 'sim';
+  sl.bot = PB.createBot({ cfg: { startBalance: sl.startAmount || +process.env.START_BALANCE_CRYPTO || 500, adaptive: LEARN } }); sl.feed = 'sim';
   sl.bot.state.feed = { mode: 'sim', name: 'sim', note: 'SIMULATED prices (live crypto feed unreachable: ' + (sl.note || 'not configured') + ')' };
 }
 async function tickCrypto(sl) {
@@ -424,6 +449,7 @@ async function loop(sl) {
   const def = DEFS[sl.name];
   try {
     if (!sl.bot) { await def.init(sl, false); if (!sl.bot) return; }
+    if (await freshStart(sl.name)) vaultStates('Fresh start ' + sl.name).catch(() => {});
     if (!sl.paused) await def.tick(sl);
   } catch (e) {
     sl.failStreak++; console.error(sl.name, e.message);
@@ -568,18 +594,32 @@ function slotPositions() {
     try {
       if (n === 'fno') {
         out.positions = s.bot.snapshot({ candles: 1, trades: 1, logs: 1 }).positions.map(p => ({ id: p.id, symbol: p.symbol, name: p.symbol, und: p.und, side: p.dir > 0 ? 'LONG' : p.dir < 0 ? 'SHORT' : 'NEUTRAL', strategy: p.strategy || null, qty: p.lots, lotSize: p.lotSize,
-          entry: p.entry, price: p.price, stop: p.stop != null ? p.stop : null, tp: p.tp != null ? p.tp : null, pnl: p.pnl, pnlPct: p.pnlPct, openTs: p.openTs || null, margin: p.margin, structure: p.structure, legsText: p.legs }));
+          entry: p.entry, price: p.price, noTarget: false, stop: p.stop != null ? p.stop : null, tp: p.tp != null ? p.tp : null, pnl: p.pnl, pnlPct: p.pnlPct, openTs: p.openTs || null, margin: p.margin, structure: p.structure, legsText: p.legs }));
         S.positions.forEach(q => { const o = out.positions.find(x => x.id === q.id); if (o) { o.why = q.why || null; o.risk = q.riskUnit > 0 ? q.riskUnit * q.lot * q.lots : null; } });
         return out;
       }
       out.positions = S.positions.map(p => {
         const y = S.symbols && S.symbols[p.symbol], pr = y ? y.price : (p.last != null ? p.last : null), cost = p.cost != null ? p.cost : (p.qty && p.entry ? p.qty * p.entry : null);
         const pnl = pr != null && p.qty && cost != null ? p.qty * pr - cost : null;
-        return { id: p.id, symbol: p.symbol, name: (y && y.name) || p.name || p.symbol, side: p.side || 'LONG', strategy: p.strategy || null, qty: p.qty, entry: p.entry, price: pr, stop: p.stop != null ? p.stop : null, tp: p.tp != null ? p.tp : null, pnl: pnl, pnlPct: pnl != null && cost ? pnl / cost : null, openTs: p.openTs || null };
+        const a = S.analysis && S.analysis[p.symbol], vote = a ? (p.strategy === 'libvote' ? a.lib : p.strategy === 'trendvote' ? a.vote : null) : null;
+        return { id: p.id, noTarget: p.stop0 != null && p.tp != null && p.tp - p.entry >= 10 * (p.entry - p.stop0), stop0: p.stop0 != null ? p.stop0 : null, vote: vote == null ? null : vote, symbol: p.symbol, name: (y && y.name) || p.name || p.symbol, side: p.side || 'LONG', strategy: p.strategy || null, qty: p.qty, entry: p.entry, price: pr, stop: p.stop != null ? p.stop : null, tp: p.tp != null ? p.tp : null, pnl: pnl, pnlPct: pnl != null && cost ? pnl / cost : null, openTs: p.openTs || null };
       });
     } catch (e) { out.err = String(e.message || e); }
     return out;
   });
+}
+
+/* Why a book cannot be traded by hand right now (null = it can). A manual exit fills at the bot's latest price, so that price
+ * must come from an open market and a working feed: otherwise paper results would include fills nobody could have had. */
+function priceProblem(n) {
+  const s = slots[n]; if (!s || !s.bot) return 'this account is not running';
+  if (s.paused) return 'this account is paused, so its prices are not updating. Resume it first.';
+  let open = true, maxAge = 2 * 60e3; const D = STOCK_DEFS[n];
+  if (n === 'nse' || n === 'fno' || n === 'india') { open = marketOpen(istNow()); maxAge = 3 * 60e3; }
+  else if (D) { const t = localClock(D.tz); open = FORCE_OPEN || (t.day >= 1 && t.day <= 5 && t.mins >= D.open && t.mins <= D.close); maxAge = 12 * 60e3; }
+  if (!open) return 'the market is closed. Manual exit works while it is open, so the fill uses a real price.';
+  if (!s.lastPollOk || Date.now() - s.lastPollOk > maxAge) return 'no fresh price yet (the feed is behind, or today is a market holiday). Try again in a few minutes.';
+  return null;
 }
 
 /* ---------- one ledger of every paper trade (all books and AI Lab bots) with the reason and levels, for the Trades screen ---------- */
@@ -587,12 +627,13 @@ function ledger() {
   const open = [], closed = [];
   slotPositions().forEach(x => {
     if (x.slot === 'practice' || !x.ready) return; const S = slots[x.slot].bot.state, raw = {}; (S.positions || []).forEach(p => { raw[p.id] = p; });
+    const blocked = priceProblem(x.slot), age = slots[x.slot].lastPollOk ? Math.round((Date.now() - slots[x.slot].lastPollOk) / 1000) : null;
     const base = p => ({ key: 'book:' + x.slot + ':' + p.id, kind: 'book', acct: x.slot, acctName: x.label.split(' · ')[0], cur: x.currency, symbol: p.symbol || p.und, strategy: p.strategy || null });
     x.positions.forEach(p => { const q = raw[p.id] || {}, cost = q.cost != null ? q.cost : null, risk = p.risk != null ? p.risk : (q.qty && q.stopDist0 ? q.qty * q.stopDist0 : null);
-      open.push(Object.assign(base(p), { name: p.name, side: p.side, qty: p.qty, lotSize: p.lotSize || null, entry: p.entry, price: p.price, notional: cost != null ? cost : (p.margin != null ? p.margin : null), margin: p.margin != null ? p.margin : null,
+      open.push(Object.assign(base(p), { noTarget: !!p.noTarget, stop0: p.stop0 != null ? p.stop0 : null, vote: p.vote != null ? p.vote : null, cantExit: blocked, priceAge: age, name: p.name, side: p.side, qty: p.qty, lotSize: p.lotSize || null, entry: p.entry, price: p.price, notional: cost != null ? cost : (p.margin != null ? p.margin : null), margin: p.margin != null ? p.margin : null,
         stop: p.stop, target: p.tp, pnl: p.pnl, pnlPct: p.pnlPct, risk, r: risk && p.pnl != null ? p.pnl / risk : null, fees: q.entryFee != null ? q.entryFee : null, openTs: p.openTs, why: q.why || null, conf: q.conf != null ? q.conf : null, regime: q.ctx && q.ctx.trend ? q.ctx.trend : null, legsText: p.legsText || null })); });
     (S.trades || []).slice(-100).forEach(t => {
-      closed.push(Object.assign(base(t), { name: t.symbol, side: t.dir || 'LONG', qty: t.qty, lotSize: t.lotSize || null, entry: t.entry, exit: t.exit, notional: t.qty && t.entry && !t.lotSize ? t.qty * t.entry : null, stop: t.stop != null ? t.stop : null, target: t.tp != null ? t.tp : null,
+      closed.push(Object.assign(base(t), { noTarget: t.stop != null && t.tp != null && t.tp - t.entry >= 10 * (t.entry - t.stop), name: t.symbol, side: t.dir || 'LONG', qty: t.qty, lotSize: t.lotSize || null, entry: t.entry, exit: t.exit, notional: t.qty && t.entry && !t.lotSize ? t.qty * t.entry : null, stop: t.stop != null ? t.stop : null, target: t.tp != null ? t.tp : null,
         pnl: t.pnl, pnlPct: t.pnlPct, r: t.r, fees: t.fees, risk: t.riskAmt != null ? t.riskAmt : t.r ? Math.abs(t.pnl / t.r) : null, openTs: t.openTs || null, closeTs: t.closeTs || null, why: t.why || null, conf: t.conf != null ? t.conf : null, exitReason: t.reason, held: t.held, regime: t.arm ? String(t.arm).split('|')[1] || null : null,
         legs: t.legs && (t.legs.length > 1 || t.lotSize) ? t.legs : null }));
     });
@@ -748,6 +789,20 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/lab/cfg') { const r = LAB.setCfg(j, 'admin'); return send(r.ok ? 200 : 400, r); }
     const slot = String(j.slot || ''); delete j.slot; const r = await setBook(slot, j); return send(r.ok ? 200 : 400, r);
   }
+  if (req.method === 'POST' && url.pathname === '/api/trade/close') {   // close ONE open paper trade by hand. Admin token in the header only (never in the URL).
+    if (!TOKEN || req.headers['x-admin-token'] !== TOKEN) return send(401, { error: TOKEN ? 'missing/invalid ADMIN_TOKEN' : 'ADMIN_TOKEN is not set on the server' });
+    let b = ''; for await (const ch of req) { b += ch; if (b.length > 500) break; }
+    let key = ''; try { key = String(JSON.parse(b).key || ''); } catch (e) { return send(400, { error: 'send JSON {"key": ...}' }); }
+    const book = /^book:([a-z]+):(\d+)$/.exec(key), lab = /^lab:([A-Za-z0-9]{1,4}-\d+)$/.exec(key);
+    try {
+      if (lab) { const r = await LAB.closeOne(lab[1]); return send(r.ok ? 200 : r.code || 409, r); }
+      if (!book || book[1] === 'practice' || !slots[book[1]]) return send(404, { error: 'unknown trade' });
+      const n = book[1], why = priceProblem(n); if (why) return send(409, { error: why });
+      const t = slots[n].bot.closeOne(+book[2]); if (!t) return send(404, { error: 'this trade is already closed' });
+      await persist(n, slots[n].bot.state); push(slots[n]);
+      return send(200, { ok: true, trade: { symbol: t.symbol, name: t.symbol, cur: slots[n].bot.state.cfg.currency, exit: t.exit, pnl: t.pnl } });
+    } catch (e) { console.error('manual exit', e.message); return send(500, { error: 'could not close the trade: ' + e.message }); }
+  }
   if (req.method === 'POST' && url.pathname === '/api/lab/sync') { if (!authed(req, url)) return send(401, { error: 'missing/invalid ADMIN_TOKEN' }); try { const r = await LAB.flushNow(); await vaultStates('Manual state sync'); return send(200, { ok: true, r }); } catch (e) { return send(500, { error: e.message }); } }
 
   if (url.pathname.startsWith('/api/') && !sl) return send(404, { error: 'unknown bot' });
@@ -761,7 +816,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/pause') { sl.paused = true; return send(200, { paused: true }); }
     if (url.pathname === '/api/resume') { sl.paused = false; return send(200, { paused: false }); }
     if (url.pathname === '/api/closeall') { const n = sl.bot ? sl.bot.closeAll('Closed manually (admin)') : 0; await saveAll(); return send(200, { closed: n }); }
-    if (url.pathname === '/api/reset') { const keep = sl.bot && sl.bot.exportLearn(); sl.bot = null; sl.lastBucket = 0; await DEFS[sl.name].init(sl, true); if (sl.bot && keep && url.searchParams.get('keepLearning') === '1') { /* learning kept only on request */ } await saveAll(); return send(200, { reset: true }); }
+    if (url.pathname === '/api/reset') { const keep = sl.bot && sl.bot.exportLearn(); sl.bot = null; sl.lastBucket = 0; await DEFS[sl.name].init(sl, true); if (sl.bot && FRESH) sl.bot.state.epoch = FRESH.id; if (sl.bot && keep && url.searchParams.get('keepLearning') === '1') { /* learning kept only on request */ } await saveAll(); return send(200, { reset: true }); }
   }
   let f = url.pathname === '/' ? '/index.html' : url.pathname;
   f = path.normalize(f).replace(/^(\.\.[\/\\])+/, '');
@@ -783,12 +838,16 @@ async function saveAll() { for (const n of Object.keys(slots)) { const s = slots
   order.forEach(n => mkSlot(n));
   for (const n of order.filter(x => x === 'practice')) { try { await DEFS[n].init(slots[n], false); } catch (e) { console.error('init', n, e.message); slots[n].note = e.message; } }
   await Promise.all(order.filter(x => x !== 'practice').map(async n => { try { await DEFS[n].init(slots[n], false); } catch (e) { console.error('init', n, e.message); slots[n].note = e.message; } }));
+  (async () => {   // not awaited: fetching new history can take minutes and must not delay price polling, the AI Lab or the shutdown handler
+    let restarted = 0; for (const n of order) if (await freshStart(n)) restarted++;
+    if (restarted) await vaultStates('Fresh start: ' + restarted + ' accounts');   // push at once: a restart must not bring the old state back
+  })().catch(e => console.error('fresh start', e.message));
   for (const n of order) setInterval(() => loop(slots[n]), n === 'practice' ? Math.max(2000, POLL / 2) : (n === 'nse' || n === 'fno') ? (+process.env.NSE_POLL_MS || 30000) : (n === 'instocks' || n === 'gstocks' || n === 'macro') ? (+process.env.STOCKS_POLL_MS || 300000) : POLL);
   setInterval(saveAll, +process.env.SAVE_MS || 120000);
   setInterval(() => vaultStates(), (+process.env.VAULT_STATE_MIN || 150) * 60000);
   setTimeout(() => vaultStates('First slot snapshot after boot'), (+process.env.VAULT_FIRST_MIN || 20) * 60000);
   if (process.env.UPSTOX_TOKEN) { const ld = () => UPX.loadInstruments().then(ok => { if (!ok) setTimeout(ld, 120000); }); ld(); setInterval(ld, 12 * 3600e3); }
-  LAB.start({ store: { save: persist, load: restore } }).catch(e => console.error('lab start', e.message));
+  LAB.start({ store: { save: persist, load: restore }, fresh: FRESH ? { id: FRESH.id, start: FRESH.lab } : null }).then(did => did && vaultStates('Fresh start: AI Lab')).catch(e => console.error('lab start', e.message));
   if ((process.env.BACKTEST || 'on') !== 'off') { setTimeout(() => BT.run(), +process.env.BT_FIRST_MS || 150000); setInterval(() => BT.run(), (+process.env.BT_EVERY_H || 12) * 3600e3); }
   if (process.env.SELF_URL) setInterval(() => fetch(process.env.SELF_URL + '/healthz').catch(() => {}), 10 * 60 * 1000);
   const bye = async () => { try { await saveAll(); await LAB.shutdown(); await vaultStates('Shutdown snapshot'); } catch (e) { /* best effort */ } process.exit(0); };

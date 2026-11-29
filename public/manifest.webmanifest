@@ -6,8 +6,8 @@
   "scope": "./",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#1a1a19",
-  "theme_color": "#1a1a19",
+  "background_color": "#050a13",
+  "theme_color": "#050a13",
   "icons": [
     {
       "src": "icon-192.png",
@@ -75,7 +75,7 @@
     {
       "name": "Trades",
       "short_name": "Trades",
-      "url": "./#trades",
+      "url": "./#activity",
       "icons": [
         {
           "src": "icon-192.png",
