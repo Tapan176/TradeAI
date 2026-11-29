@@ -16,6 +16,8 @@ const B = 'http://127.0.0.1:' + PORT, sleep = ms => new Promise(r => setTimeout(
   const page = await (await fetch(B + '/')).text(); assert.ok(page.length > 100000 && page.includes('PaperBot'), 'dashboard page served');
   for (const p of ['/api/slots', '/api/funds', '/api/positions', '/api/ledger', '/api/lab', '/manifest.webmanifest', '/sw.js']) assert.strictEqual((await fetch(B + p)).status, 200, p);
   const l = await (await fetch(B + '/api/ledger')).json(); assert.ok(Array.isArray(l.open) && Array.isArray(l.closed), 'ledger shape');
+  const csv = await fetch(B + '/api/trades?bot=practice&format=csv', { signal: AbortSignal.timeout(15000) });   // used to hang forever
+  assert.strictEqual(csv.status, 200); assert.ok((await csv.text()).startsWith('id,symbol,'), 'CSV export answers');
   const post = (h, body) => fetch(B + '/api/trade/close', { method: 'POST', headers: h, body });
   assert.strictEqual((await post({}, '{"key":"book:nse:1"}')).status, 401, 'manual exit needs the token');
   assert.strictEqual((await post({ 'x-admin-token': 'smoke-token' }, '{"key":"book:nse:1"}')).status, 404, 'unknown trade');

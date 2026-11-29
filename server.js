@@ -737,8 +737,8 @@ const server = http.createServer(async (req, res) => {
       const cols = ['id', 'symbol', 'segment', 'strategy', 'dir', 'legsText', 'structure', 'lots', 'entry', 'exit', 'pnl', 'pnlPct', 'r', 'fees', 'held', 'reason', 'closeTs'];
       const esc = v => { v = v == null ? '' : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
       res.writeHead(200, { 'Content-Type': 'text/csv', 'Content-Disposition': 'attachment; filename="trades-' + sl.name + '.csv"' });
-      return rows.forEach(t => { t.legsText = (t.legs || []).map(l => l.act + ' ' + (l.what || (t.und || '') + (l.kind === 'FUT' ? ' FUT ' : ' ' + l.K + ' ' + l.kind + ' ') + (l.exp || '')) + ' @' + l.inPx + ' -> ' + l.exitAct + ' @' + l.outPx).join(' | '); });
-      res.end([cols.join(',')].concat(rows.map(t => cols.map(c => esc(c === 'closeTs' ? (t.closeTs ? new Date(t.closeTs).toISOString() : '') : t[c])).join(','))).join('\n'));
+      rows.forEach(t => { t.legsText = (t.legs || []).map(l => l.act + ' ' + (l.what || (t.und || '') + (l.kind === 'FUT' ? ' FUT ' : ' ' + l.K + ' ' + l.kind + ' ') + (l.exp || '')) + ' @' + l.inPx + ' -> ' + l.exitAct + ' @' + l.outPx).join(' | '); });
+      return res.end([cols.join(',')].concat(rows.map(t => cols.map(c => esc(c === 'closeTs' ? (t.closeTs ? new Date(t.closeTs).toISOString() : '') : t[c])).join(','))).join('\n'));
     }
     const per = Math.min(200, Math.max(10, +g('per') || 50)), pages = Math.max(1, Math.ceil(rows.length / per)), page = Math.min(pages - 1, Math.max(0, +g('page') || 0));
     return send(200, { total: rows.length, page, pages, per, rows: rows.slice(page * per, page * per + per), strategies, symbols, segments,
