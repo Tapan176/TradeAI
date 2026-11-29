@@ -418,6 +418,7 @@
   function makeAPI(S, now, quiet) {
     const cfg = S.cfg, L = S.learn;
     CUR = cfg.currency || '$';
+    const usd = (x) => (x < 0 ? '-' : '') + (cfg.currency || '$') + Math.abs(x).toFixed(2);   // this book's own currency
     const P = () => Object.assign({}, cfg, S.params);
 
     function touch(agent, msg, working) {
@@ -504,7 +505,7 @@
       S.positions.push({
         id: ++S.seq, symbol: sig.symbol, strategy: sig.strategy, qty, entry: fill, entryFee: fee,
         cost: cost0 + fee, stop: plan.stop, stop0: plan.stop, tp: plan.tp, high: fill, atr0: plan.atr, trail: cfg.trailOverride || plan.trail || cfg.trailAtr,
-        stopDist0: fill - plan.stop, openCandle: S.candleIdx, openTick: S.tick, openTs: now(), ctx
+        stopDist0: fill - plan.stop, openCandle: S.candleIdx, openTick: S.tick, openTs: now(), ctx, why: sig.reason || null, conf: sig.conf != null ? sig.conf : null
       });
       log('Executor', 'trade', 'BUY ' + qty.toPrecision(4) + ' ' + sig.symbol + ' @ ' + fmtP(fill) + ' (' + usd(cost0) + ', fee ' + usd(fee) + ') · stop ' + fmtP(plan.stop) + ' · target ' + fmtP(plan.tp));
     }
@@ -520,7 +521,7 @@
         id: pos.id, symbol: pos.symbol, strategy: pos.strategy, qty: pos.qty, entry: pos.entry, exit: fill,
         pnl, pnlPct: pnl / pos.cost, r, fees: pos.entryFee + fee, reason,
         openCandle: pos.openCandle, closeCandle: S.candleIdx, openTs: pos.openTs, closeTs: now(),
-        held: S.candleIdx - pos.openCandle, arm: pos.ctx ? pos.ctx.key : null,
+        held: S.candleIdx - pos.openCandle, arm: pos.ctx ? pos.ctx.key : null, why: pos.why || null, conf: pos.conf != null ? pos.conf : null, stop: pos.stop0, exitStop: pos.stop, tp: pos.tp, high: pos.high,
         dir: 'LONG', legs: [{ act: 'BUY', exitAct: 'SELL', what: pos.symbol, qty: pos.qty, inPx: pos.entry, outPx: fill, how: reason }]
       });
       S.cooldown[pos.symbol] = S.candleIdx + cfg.cooldownCandles;
@@ -661,10 +662,10 @@
     function onCandleClose() {
       S.candleIdx++;
       const ids = Object.keys(S.symbols);
-      const n = S.candleIdx - cfg.warmupCandles;
+      const n = S.candleIdx - cfg.warmupCandles, nth = n > 0 ? '#' + n + ' ' : '';   // saved live books can start below the warm-up count
       const p = P();
       if (n % 12 === 1) log('Data', 'info', 'Feed OK · ' + ids.length + ' symbols · candle #' + n + ' · ' + (S.feed.mode === 'sim' ? 'SIMULATED prices' : 'LIVE prices'));
-      else touch('Data', 'Candle #' + n + ' received for ' + ids.length + ' symbols', false);
+      else touch('Data', 'Candle ' + nth + 'received for ' + ids.length + ' symbols', false);
 
       const flips = [];
       ids.forEach(function (id) {
@@ -747,7 +748,7 @@
         const m = metrics();
         log('Reporter', 'info', 'Equity ' + usd(m.equity) + ' · PnL ' + (m.totalPnl >= 0 ? '+' : '') + usd(m.totalPnl) + ' (' + (m.totalPnlPct * 100).toFixed(1) + '%) · ' + m.trades + ' trades · win ' + (m.trades ? (m.winRate * 100).toFixed(0) + '%' : '–') + ' · max DD ' + (m.maxDD * 100).toFixed(1) + '%');
       }
-      touch('Supervisor', 'Candle #' + n + ' pipeline complete', false);
+      touch('Supervisor', 'Candle ' + nth + 'pipeline complete', false);
     }
 
     /* step(count)            → simulated market

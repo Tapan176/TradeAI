@@ -79,7 +79,8 @@ function simulate(sr, sig, cfg) {
   while (i < n - 2) {
     const side = sig[i]; if (!side || (cfg.sides === 'long' && side < 0)) { i++; continue; }
     const j = i + 1, bj = cs[j];
-    if (book === 'IN') { if (istDate(cs[i].t) !== istDate(bj.t)) { i++; continue; } const m = istMins(bj.t); if (m < w[0] || m >= w[1]) { i++; continue; } }
+    if (cfg.daily) { /* positional daily bars: no session window, weekends are normal */ }
+    else if (book === 'IN') { if (istDate(cs[i].t) !== istDate(bj.t)) { i++; continue; } const m = istMins(bj.t); if (m < w[0] || m >= w[1]) { i++; continue; } }
     else if (bj.t - cs[i].t > tfSec * 1.5) { i++; continue; }
     const a = atr[i], sd = cfg.stop * a, entry = bj.o * (1 + side * slipF), costR = rtF * entry / sd;
     if (!(sd > 0) || (cfg.gate && costR > cfg.gate)) { i++; continue; }
@@ -88,9 +89,12 @@ function simulate(sr, sig, cfg) {
       const b = cs[k], lowHit = side > 0 ? b.l <= stop : b.h >= stop;
       if (lowHit) { const gap = side > 0 ? b.o < stop : b.o > stop; exit = gap ? b.o : stop; why = 'stop'; break; }
       if (tgt != null && (side > 0 ? b.h >= tgt : b.l <= tgt)) { const gap = side > 0 ? b.o > tgt : b.o < tgt; exit = gap ? b.o : tgt; why = 'target'; break; }
-      if (cfg.trail) { ext = side > 0 ? Math.max(ext, b.h) : Math.min(ext, b.l); const ns = ext - side * cfg.trail * a; stop = side > 0 ? Math.max(stop, ns) : Math.min(stop, ns); }
-      const endM = book === 'IN' ? istMins(b.t) + tfSec / 60 : 0;
-      if ((book === 'IN' && endM >= 915) || k - j + 1 >= cfg.hold) { exit = b.c; why = book === 'IN' && endM >= 915 ? 'eod' : 'time'; break; }
+      if (cfg.trail) { ext = side > 0 ? Math.max(ext, b.h) : Math.min(ext, b.l);
+        if (!cfg.trailAfter || side * (ext - entry) >= cfg.trailAfter * sd) {   // trailAfter (in R): start trailing only once that far in profit, never looser than breakeven
+          let ns = ext - side * cfg.trail * a; if (cfg.trailAfter) ns = side > 0 ? Math.max(ns, entry) : Math.min(ns, entry);
+          stop = side > 0 ? Math.max(stop, ns) : Math.min(stop, ns); } }
+      const endM = book === 'IN' && !cfg.daily ? istMins(b.t) + tfSec / 60 : 0;
+      if (endM >= 915 || k - j + 1 >= cfg.hold) { exit = b.c; why = endM >= 915 ? 'eod' : 'time'; break; }
       if (k === n - 1) { exit = b.c; why = 'end'; break; }
     }
     if (exit == null) break;

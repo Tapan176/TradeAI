@@ -127,6 +127,7 @@ var hhmmss=function(ts){var d=new Date(ts);return d.toTimeString().slice(0,8)};
 var AGENT_COL={Supervisor:'#2a78d6',Data:'#eb6834',Analyst:'#1baf7a',Strategy:'#eda100',Learner:'#e87ba4',Risk:'#008300',Executor:'#6250d6',Reporter:'#e34948'};
 var LV={trade:'●',signal:'◆',warn:'▲',risk:'■',learn:'✦',critical:'✖',info:'·'};
 var STRAT={trend:'Trend (EMA cross)',breakout:'Breakout',meanrev:'Mean reversion',core:'Core index trend (200-bar)',trendhold:'Trend hold',trendvote:'Trend vote (14 signals)',fut_trend:'Futures trend (long/short)',long_call:'Long call',long_put:'Long put',bull_call_spread:'Bull call spread',bear_put_spread:'Bear put spread',iron_condor:'Iron condor'};
+var SYMNAME={'GC=F':'Gold','SI=F':'Silver','HG=F':'Copper','PL=F':'Platinum','CL=F':'WTI crude','BZ=F':'Brent crude','NG=F':'Natural gas','INR=X':'USD/INR','EURUSD=X':'EUR/USD','GBPUSD=X':'GBP/USD','USDJPY=X':'USD/JPY','AUDUSD=X':'AUD/USD','DX-Y.NYB':'US Dollar Index','^GSPC':'S&P 500','^IXIC':'Nasdaq Composite','^DJI':'Dow Jones','^RUT':'Russell 2000','^FTSE':'FTSE 100','^GDAXI':'DAX','^N225':'Nikkei 225','^HSI':'Hang Seng','^STOXX50E':'Euro Stoxx 50'};
 var SEGNAME={EQ:'Equities',IDX:'Index levels',FUT:'Futures',OPT:'Options',CRYPTO:'Crypto',COMM:'Commodities',FX:'Currencies',WORLD:'Global indices'};
 var segRep=null,segAt=0;
 function loadSeg(){if(!SERVER)return;fetch('/api/segments',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){segRep=j;segAt=Date.now()}).catch(function(){})}
@@ -291,7 +292,7 @@ function drawCandlesLW(ph){
     o.es=o.chart.addSeries(LW.LineSeries,{color:cssv('--yellow'),lineWidth:1.5,priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false});
     o.mk=LW.createSeriesMarkers(o.cs,[]);o.lines=[];o.first=true;
   });
-  var fmt=function(t){return '#'+(absStart+Math.round((t-tm[0])/DAY))};
+  var fmt=function(t){var back=n-1-Math.round((t-tm[0])/DAY);return back<=0?'latest':'−'+back};
   o.chart.applyOptions({localization:{timeFormatter:fmt},timeScale:{tickMarkFormatter:function(t){return fmt(t)}}});
   var closes=cs.map(function(c){return c.c});
   o.cs.setData(cs.map(function(c,i){return flat?{time:tm[i],value:c.c}:{time:tm[i],open:c.o,high:c.h,low:c.l,close:c.c}}));
@@ -389,7 +390,7 @@ function segTiles(){
   var op={};snap.positions.forEach(function(p){var k=p.segment||(rows[0]&&rows[0].segment)||'EQ';op[k]=(op[k]||0)+1});
   var keys=(SERVER&&SLOTSEG[ui.slot]||[]).slice();Object.keys(acc).forEach(function(k){if(keys.indexOf(k)<0)keys.push(k)});Object.keys(op).forEach(function(k){if(keys.indexOf(k)<0)keys.push(k)});
   if(!keys.length)return '';
-  return '<div class="grid k3" style="margin-top:8px">'+keys.map(function(k){var a=acc[k]||{t:0,w:0,p:0,cur:snap.currency};return '<div class="card"><div class="lbl">'+esc(SEGNAME[k]||k)+'</div><div class="mid num" style="color:var('+(a.p>=0?'--good':'--crit')+')">'+money(a.cur,a.p)+'</div><div class="sub">'+a.t+' trades · '+(a.t?Math.round(a.w/a.t*100):0)+'% win · '+(op[k]||0)+' open</div></div>'}).join('')+'</div>';
+  return '<div class="grid k3" style="margin-top:8px">'+keys.map(function(k){var a=acc[k]||{t:0,w:0,p:0,cur:snap.currency};return '<div class="card"><div class="lbl">'+esc(SEGNAME[k]||k)+' · closed P&amp;L</div><div class="mid num" style="color:var('+(a.p>=0?'--good':'--crit')+')">'+money(a.cur,a.p)+'</div><div class="sub">'+a.t+' trades · '+(a.t?Math.round(a.w/a.t*100):0)+'% win · '+(op[k]||0)+' open</div></div>'}).join('')+'</div>';
 }
 function vOverview(){
   var m=snap.metrics,h='';
@@ -407,13 +408,13 @@ function vOverview(){
 }
 function symChips(ids){
   var q=ui.mq.toLowerCase().replace(/ /g,'_'),m=ids.filter(function(id){return id===ui.sym||!q||id.toLowerCase().indexOf(q)>=0});
-  return '<select id="msel" style="width:100%;min-height:38px;padding:6px 9px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font-size:14px">'+m.map(function(id){var x=snap.symbols[id];return '<option value="'+id+'"'+(id===ui.sym?' selected':'')+'>'+id.replace(/_/g,' ')+' · '+fmtP(x.price)+'</option>'}).join('')+'</select>'+(m.length<2&&q?'<div class="empty">No other symbol matches.</div>':'');
+  return '<select id="msel" style="width:100%;min-height:38px;padding:6px 9px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font-size:14px">'+m.map(function(id){var x=snap.symbols[id];return '<option value="'+id+'"'+(id===ui.sym?' selected':'')+'>'+(SYMNAME[id]||id.replace(/_/g,' '))+' · '+fmtP(x.price)+'</option>'}).join('')+'</select>'+(m.length<2&&q?'<div class="empty">No other symbol matches.</div>':'');
 }
 function vMarket(){
   var ids=Object.keys(snap.symbols);if(!ui.sym||!snap.symbols[ui.sym])ui.sym=snap.symbols.NIFTY_50?'NIFTY_50':ids[0];
   var s=snap.symbols[ui.sym],a=s.analysis;
   var h=(ids.length>12?'<div class="fbar" style="margin-bottom:0"><div class="full"><input id="mq" type="search" placeholder="Search '+ids.length+' symbols…" value="'+esc(ui.mq)+'"></div></div>':'')+'<div id="mchips">'+symChips(ids)+'</div>';
-  h+='<div class="card"><div class="row"><h2>'+esc(ui.sym)+' · candles</h2><span class="sub">'+(snap.feed&&snap.feed.mode==='live'?'live ':snap.feed&&snap.feed.mode==='replay'?'real daily bars ':'simulated ')+'</span></div><div class="chart" id="cc"></div>'+
+  h+='<div class="card"><div class="row"><h2>'+esc(SYMNAME[ui.sym]||ui.sym.replace(/_/g,' '))+' · candles</h2><span class="sub">'+(snap.feed&&snap.feed.mode==='live'?'live':snap.feed&&snap.feed.mode==='replay'?'real daily bars':snap.feed&&snap.feed.mode==='modeled'?'index prices; option prices modeled':'simulated')+' · axis: candles ago</span></div><div class="chart" id="cc"></div>'+
    '<div class="legend"><span><i class="sq" style="border-color:var(--blue)"></i>Up (hollow)</span><span><i class="sq" style="border-color:var(--orange);background:var(--orange)"></i>Down (filled)</span><span><i style="border-color:var(--violet)"></i>EMA '+snap.params.emaFast+'</span><span><i style="border-color:var(--yellow)"></i>EMA '+snap.params.emaSlow+'</span><span>▲ entry ▼ exit</span></div></div>';
   if(a){
     h+='<div class="grid k3">'+
@@ -649,12 +650,13 @@ function render(){
   var ae=document.activeElement;if(ae&&/INPUT|SELECT/.test(ae.tagName)&&$('#view').contains(ae))return;
   if(snap){var sg2=[ui.paused,ui.speed,ui.nextAdaptive,ui.armReset,ui.mode,ui.slot,SERVER&&snap&&snap.server?snap.server.slots.length:0].join();if(sg2!==ctrlSig){ctrlSig=sg2;renderCtrl()}
   renderHeader()}
-  var cc=$('#ctrl');if(cc)cc.style.display=(SERVER&&['home','bt','bots','funds','lab','charts','bot','acct','activity'].indexOf(ui.tab)>=0)?'none':'';
+  var cc=$('#ctrl');if(cc)cc.style.display=(SERVER&&['home','bt','bots','funds','lab','charts','bot','acct','activity','strategies'].indexOf(ui.tab)>=0)?'none':'';
   if(SERVER&&(ui.tab==='home'||ui.tab==='bt'||ui.tab==='bots'||ui.tab==='funds'||ui.tab==='acct'||ui.tab==='activity')){proTab();return}
   if(SERVER&&(ui.tab==='lab'||ui.tab==='charts'||ui.tab==='bot')){labTab();return}
   if(Date.now()-SCROLLAT<700)return; /* never rebuild the page under a finger / fling: it resets the scroll offset */
   var v={system:vSystem,strategies:vStrategies,setups:vSetups,overview:vOverview,market:vMarket,trades:vTrades,agents:vAgents,learning:vLearning,playbook:vPlaybook}[ui.tab]();
   if(typeof postView==='function')try{v=postView(v)}catch(e){}
+  if(SERVER&&ui.tab==='trades'&&snap.metrics&&!snap.metrics.trades)v='<div class="card sub">This account has not closed a trade yet, so its statistics are blank. Trend accounts can hold for weeks. Open positions are on the <a href="#activity" data-tab="activity">Trades</a> tab.</div>'+v;
   var vw=$('#view');
   if(v===LASTVIEW&&LASTFIRST&&vw.firstElementChild===LASTFIRST){drawCharts();return} /* nothing changed: leave the DOM (and the scroll) alone */
   LASTVIEW=v;

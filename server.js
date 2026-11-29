@@ -566,14 +566,40 @@ function slotPositions() {
     const s = slots[n], S = s.bot && s.bot.state, out = { slot: n, label: DEFS[n].label, ready: !!S, currency: S && S.cfg ? S.cfg.currency : '$', positions: [] };
     if (!S || !Array.isArray(S.positions)) return out;
     try {
+      if (n === 'fno') {
+        out.positions = s.bot.snapshot({ candles: 1, trades: 1, logs: 1 }).positions.map(p => ({ id: p.id, symbol: p.symbol, name: p.symbol, und: p.und, side: p.dir > 0 ? 'LONG' : p.dir < 0 ? 'SHORT' : 'NEUTRAL', strategy: p.strategy || null, qty: p.lots, lotSize: p.lotSize,
+          entry: p.entry, price: p.price, stop: p.stop != null ? p.stop : null, tp: p.tp != null ? p.tp : null, pnl: p.pnl, pnlPct: p.pnlPct, openTs: p.openTs || null, margin: p.margin, structure: p.structure, legsText: p.legs }));
+        S.positions.forEach(q => { const o = out.positions.find(x => x.id === q.id); if (o) { o.why = q.why || null; o.risk = q.riskUnit > 0 ? q.riskUnit * q.lot * q.lots : null; } });
+        return out;
+      }
       out.positions = S.positions.map(p => {
         const y = S.symbols && S.symbols[p.symbol], pr = y ? y.price : (p.last != null ? p.last : null), cost = p.cost != null ? p.cost : (p.qty && p.entry ? p.qty * p.entry : null);
         const pnl = pr != null && p.qty && cost != null ? p.qty * pr - cost : null;
-        return { symbol: p.symbol, name: (y && y.name) || p.name || p.symbol, side: p.side || 'LONG', strategy: p.strategy || null, qty: p.qty, entry: p.entry, price: pr, stop: p.stop != null ? p.stop : null, tp: p.tp != null ? p.tp : null, pnl: pnl, pnlPct: pnl != null && cost ? pnl / cost : null, openTs: p.openTs || null };
+        return { id: p.id, symbol: p.symbol, name: (y && y.name) || p.name || p.symbol, side: p.side || 'LONG', strategy: p.strategy || null, qty: p.qty, entry: p.entry, price: pr, stop: p.stop != null ? p.stop : null, tp: p.tp != null ? p.tp : null, pnl: pnl, pnlPct: pnl != null && cost ? pnl / cost : null, openTs: p.openTs || null };
       });
     } catch (e) { out.err = String(e.message || e); }
     return out;
   });
+}
+
+/* ---------- one ledger of every paper trade (all books and AI Lab bots) with the reason and levels, for the Trades screen ---------- */
+function ledger() {
+  const open = [], closed = [];
+  slotPositions().forEach(x => {
+    if (x.slot === 'practice' || !x.ready) return; const S = slots[x.slot].bot.state, raw = {}; (S.positions || []).forEach(p => { raw[p.id] = p; });
+    const base = p => ({ key: 'book:' + x.slot + ':' + p.id, kind: 'book', acct: x.slot, acctName: x.label.split(' · ')[0], cur: x.currency, symbol: p.symbol || p.und, strategy: p.strategy || null });
+    x.positions.forEach(p => { const q = raw[p.id] || {}, cost = q.cost != null ? q.cost : null, risk = p.risk != null ? p.risk : (q.qty && q.stopDist0 ? q.qty * q.stopDist0 : null);
+      open.push(Object.assign(base(p), { name: p.name, side: p.side, qty: p.qty, lotSize: p.lotSize || null, entry: p.entry, price: p.price, notional: cost != null ? cost : (p.margin != null ? p.margin : null), margin: p.margin != null ? p.margin : null,
+        stop: p.stop, target: p.tp, pnl: p.pnl, pnlPct: p.pnlPct, risk, r: risk && p.pnl != null ? p.pnl / risk : null, fees: q.entryFee != null ? q.entryFee : null, openTs: p.openTs, why: q.why || null, conf: q.conf != null ? q.conf : null, regime: q.ctx && q.ctx.trend ? q.ctx.trend : null, legsText: p.legsText || null })); });
+    (S.trades || []).slice(-100).forEach(t => {
+      closed.push(Object.assign(base(t), { name: t.symbol, side: t.dir || 'LONG', qty: t.qty, lotSize: t.lotSize || null, entry: t.entry, exit: t.exit, notional: t.qty && t.entry && !t.lotSize ? t.qty * t.entry : null, stop: t.stop != null ? t.stop : null, target: t.tp != null ? t.tp : null,
+        pnl: t.pnl, pnlPct: t.pnlPct, r: t.r, fees: t.fees, risk: t.riskAmt != null ? t.riskAmt : t.r ? Math.abs(t.pnl / t.r) : null, openTs: t.openTs || null, closeTs: t.closeTs || null, why: t.why || null, conf: t.conf != null ? t.conf : null, exitReason: t.reason, held: t.held, regime: t.arm ? String(t.arm).split('|')[1] || null : null,
+        legs: t.legs && (t.legs.length > 1 || t.lotSize) ? t.legs : null }));
+    });
+  });
+  try { const L = LAB.ledger(100); open.push(...L.open); closed.push(...L.closed); } catch (e) { /* lab not ready */ }
+  closed.sort((a, b) => (b.closeTs || 0) - (a.closeTs || 0));
+  return { ts: Date.now(), open, closed: closed.slice(0, 500), totalClosed: closed.length };
 }
 
 /* ---------- live stream: one SSE channel that pushes money + positions + prices the moment they change ---------- */
@@ -600,6 +626,7 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/healthz') return send(200, { ok: true, up: process.uptime() | 0, slots: summary().map(s => ({ slot: s.slot, ready: s.ready, feed: s.feed })) });
   if (url.pathname === '/api/slots') return send(200, summary());
   if (url.pathname === '/api/positions') return send(200, slotPositions());
+  if (url.pathname === '/api/ledger') return send(200, ledger());
   if (url.pathname === '/api/funds') return send(200, funds());
   if (url.pathname === '/api/acct') {   // light per-account payload for the account page (no candles): money, open positions, recent trades, log, equity path, editable amounts
     const n = url.searchParams.get('slot') || '', s = slots[n]; if (!s) return send(404, { error: 'unknown account' });

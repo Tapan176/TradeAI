@@ -124,7 +124,7 @@
       if (marginUsed() + margin > cfg.maxMarginPct * eq) return { ok: false, why: 'margin ' + usd(margin) + ' would exceed ' + Math.round(cfg.maxMarginPct * 100) + '% of equity' };
       if (riskUnit * lot * lots > cfg.maxLossPerTradePct * eq * (extra.riskScale || 1) * 2.5) return { ok: false, why: 'planned loss ' + usd(riskUnit * lot * lots) + ' too large for account' };
       const p = { id: S.nextId++, und, strat, seg, legs, lots, lot, entryVal, entryFee: fee, margin, openTs: Date.now(), openCandle: S.candleIdx, openDate: S.date, ctx, riskUnit,
-        stopVal: extra.stopVal, tpVal: extra.tpVal, stopSpot: extra.stopSpot, dir: extra.dir || 0, spot0: spot, label: label(und, legs, strat) };
+        stopVal: extra.stopVal, tpVal: extra.tpVal, stopSpot: extra.stopSpot, dir: extra.dir || 0, spot0: spot, label: label(und, legs, strat), why: extra.why || null };
       S.fees += fee; S.positions.push(p);
       log('Executor', 'trade', 'OPEN ' + p.label + ' × ' + lots + ' lot' + (lots > 1 ? 's' : '') + ' (' + strat + ') · ' + (entryVal >= 0 ? 'debit ' : 'credit ') + Math.abs(entryVal).toFixed(2) + '/unit · margin ' + usd(margin) + ' · fees ' + usd(fee) + ' · prices ' + legs[0].src);
       return { ok: true, p };
@@ -143,7 +143,7 @@
       S.trades.push({ id: p.id, symbol: p.label, und: p.und, segment: p.seg, strategy: p.strat, entry: Math.abs(p.entryVal), exit: Math.abs(v), side: p.entryVal >= 0 ? 'debit' : 'credit', structure: p.entryVal >= 0 ? 'debit' : 'credit',
         dir: p.dir > 0 ? 'LONG' : p.dir < 0 ? 'SHORT' : 'NEUTRAL', lotSize: p.lot, spot0: p.spot0, spotExit: settleSpot !== undefined ? settleSpot : S.und[p.und].price,
         legs: p.legs.map(l => ({ act: l.side > 0 ? 'BUY' : 'SELL', exitAct: l.side > 0 ? 'SELL' : 'BUY', kind: l.kind, K: l.K, exp: l.exp, inPx: l.fill, outPx: l.out, how: l.how })), lots: p.lots, qty: p.lots,
-        pnl: net, pnlPct: p.margin > 0 ? net / p.margin : 0, r, fees: fee + p.entryFee, held: S.candleIdx - p.openCandle, reason, openTs: p.openTs, closeTs: Date.now(), openCandle: p.openCandle, closeCandle: S.candleIdx, openDate: p.openDate, closeDate: S.date });
+        pnl: net, pnlPct: p.margin > 0 ? net / p.margin : 0, r, fees: fee + p.entryFee, held: S.candleIdx - p.openCandle, reason, why: p.why || null, riskAmt: p.riskUnit > 0 ? p.riskUnit * p.lot * p.lots : null, openTs: p.openTs, closeTs: Date.now(), openCandle: p.openCandle, closeCandle: S.candleIdx, openDate: p.openDate, closeDate: S.date });
       if (S.trades.length > 1500) S.trades.shift();
       S.cooldown[p.und + '|' + p.strat] = S.candleIdx + 1;
       learn(p.ctx, r);
@@ -230,7 +230,7 @@
           if (!g.take) { log('Learner', 'warn', 'SKIP ' + und + ' ' + strat + ': ' + g.why); return; }
           const b = build(); if (!b) return;
           const lots = Math.max(1, Math.floor((b.lots || 1) * (g.scale >= 1 ? 1 : 1) * 1));
-          const r = open(und, strat, b.legs, lots, { key, strat, regime }, Object.assign({ riskScale: scale * g.scale }, b.extra));
+          const r = open(und, strat, b.legs, lots, { key, strat, regime }, Object.assign({ riskScale: scale * g.scale, why: und + ' trend vote ' + a.vote.toFixed(2) + ' (' + regime + ') · India VIX ' + S.vix.toFixed(1) + ', percentile ' + Math.round(vp * 100) }, b.extra));
           if (!r.ok) log('Risk', 'warn', 'REJECTED ' + und + ' ' + strat + ': ' + r.why);
         };
         agent('Strategy', und + ' vote ' + a.vote.toFixed(2) + ' · VIX ' + S.vix.toFixed(1) + ' (pct ' + Math.round(vp * 100) + ')');

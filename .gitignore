@@ -1,5 +1,6 @@
 node_modules
 data
+__pycache__/
 
 # local-only files (NSE downloads used for symbol counts, stale early copies, generated offline build)
 /server/

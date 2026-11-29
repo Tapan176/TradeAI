@@ -354,6 +354,22 @@ const chartSymbols = () => SYMS.concat(EXTRA.filter(x => SYMS.indexOf(x) < 0)).m
 async function flushNow() { vaultSync(); const r = await V.flush('Manual lab sync'); await save(); return r; }
 
 
+/* ---------- full trade records for the Trades screen: every open position and recent closed trade with the reason and levels ---------- */
+function ledger(perBot) {
+  const PX = pxl(), open = [], closed = [];
+  BOTS.forEach(id => {
+    const b = st.bots[id];
+    const base = p => { const ex = p.extra || {}; return { key: 'lab:' + p.id, kind: 'lab', acct: id, acctName: 'AI Lab ' + id + ' · ' + b.name, book: p.book, mk: p.book === 'IN' ? 'IN' : 'CRYPTO', cur: p.cur, symbol: p.sym, name: p.name || p.sym,
+      qty: p.qty, entry: p.entry, notional: p.qty * p.entry, openTs: p.openT * 1000, why: p.why || null, features: ex.f || null, model: ex.model || null, lessons: ex.lessons || null, costR: ex.costR != null ? ex.costR : null }; };
+    b.pos.forEach(p => { const last = PX[p.sym] != null ? PX[p.sym] : (p.last != null ? p.last : p.entry), pnl = p.side * (last - p.entry) * p.qty - p.feeIn;
+      open.push(Object.assign(base(p), { side: p.side > 0 ? 'LONG' : 'SHORT', price: last, stop: p.stop, target: p.target, pnl, pnlPct: p.qty * p.entry ? pnl / (p.qty * p.entry) : null, r: p.riskAmt ? p.side * (last - p.entry) * p.qty / p.riskAmt : null,
+        risk: p.riskAmt, fees: p.feeIn, mfeR: p.riskAmt ? p.mfe * p.qty / p.riskAmt : null, maeR: p.riskAmt ? p.mae * p.qty / p.riskAmt : null })); });
+    b.trades.slice(-(perBot || 100)).forEach(t => closed.push(Object.assign(base(t), { side: t.side, exit: t.exit, stop: t.stop, target: t.target, pnl: t.pnl, gross: t.gross, pnlPct: t.qty * t.entry ? t.pnl / (t.qty * t.entry) : null, r: t.r,
+      risk: t.riskAmt || Math.abs(t.entry - t.stop) * t.qty, fees: t.fees, mfeR: t.mfeR, maeR: t.maeR, closeTs: t.closeT * 1000, exitReason: t.reason })));
+  });
+  return { open, closed };
+}
+
 /* ---------- live display prices (never used for trading decisions: bots still trade on closed bars) ---------- */
 function pxl() { const o = Object.assign({}, mem.px), now = Date.now(); Object.keys(mem.live).forEach(k => { if (now - mem.live[k].t < 30000) o[k] = mem.live[k].p; }); return o; }
 async function liveTick() {
@@ -380,11 +396,11 @@ function funds() {
       let unreal = 0, notional = 0, risk = 0, open = 0, openFees = 0;
       b.pos.forEach(p => { if (p.book !== k) return; const last = PXL[p.sym] != null ? PXL[p.sym] : (p.last != null ? p.last : p.entry); unreal += p.side * (last - p.entry) * p.qty - p.feeIn; notional += p.qty * last; risk += p.riskAmt; openFees += p.feeIn; open++; });
       const eq = P.equity(b, k, PXL);
-      out.push({ bot: id, name: b.name, book: k, currency: P.cur[k], start, equity: eq, realized, unrealized: unreal, fees: fees + openFees, trades: n, open, maxPos: P.CFG.maxPos,
+      out.push({ bot: id, name: b.name, book: k, currency: P.cur[k], start, equity: eq, pnlPct: P.performance(b, k, PXL).ret, realized, unrealized: unreal, fees: fees + openFees, trades: n, open, maxPos: P.CFG.maxPos,
         notional, exposure: eq > 0 ? notional / eq : 0, riskAtStop: risk, riskPct: P.CFG.riskPct, maxNotional: P.CFG.maxNotional, env: k === 'IN' ? 'LAB_START_INR' : 'LAB_START_USD' });
     });
   });
   return out;
 }
 const universe = () => Object.assign(UNI.overview(SYMS, SYMS.concat(EXTRA)), { lab: SYMS, charts: EXTRA });
-module.exports = { universe, universeSearch: UNI.search, fnoEod: async () => { await FEOD.refresh(); return FEOD.eod(); }, fnoDebug: FEOD.debug, fnoRefresh: () => FEOD.refresh(true), qChecks, setLLMPaused, setCfg, cfgInfo, start, tick, snapshot, funds, liveTick, liveLite, chart, prices, chartSymbols, addSignal, shutdown, flushNow, features, ruleSignal, cleanCond, matches, state: st, tasks, TGparse: TG.parseRule };
+module.exports = { ledger, universe, universeSearch: UNI.search, fnoEod: async () => { await FEOD.refresh(); return FEOD.eod(); }, fnoDebug: FEOD.debug, fnoRefresh: () => FEOD.refresh(true), qChecks, setLLMPaused, setCfg, cfgInfo, start, tick, snapshot, funds, liveTick, liveLite, chart, prices, chartSymbols, addSignal, shutdown, flushNow, features, ruleSignal, cleanCond, matches, state: st, tasks, TGparse: TG.parseRule };

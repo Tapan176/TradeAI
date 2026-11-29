@@ -1,6 +1,6 @@
 // Research harness: daily, long-only, no leverage, signals at close t -> return of t+1 (no lookahead).
 const fs=require('fs'),path=require('path');
-const DIR=path.join(__dirname,'../data/idx');
+const DIR=process.env.PB_IDX_DIR||path.join(__dirname,'../data/idx');
 const COST=0.001;          // per side per unit turnover (fee+slippage), ~0.20% round trip
 const CASH_Y=0.05/252;     // liquid-fund style yield on uninvested cash
 function loadAll(){

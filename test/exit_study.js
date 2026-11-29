@@ -1,5 +1,5 @@
 // Pre-registered exit/cap study for the daily index book (trendvote). 6 variants, 3 windows, 1x and 2x costs, learning on and off.
-const PB=require('../server/engine.js'),R=require('./research.js');
+const PB=require('../engine.js'),R=require('./research.js'),OUT=require('path').join(require('os').tmpdir(),'exit_');
 const U=R.build(),names=U.names;
 const V=[
  ['V0 current',{}],
@@ -18,7 +18,11 @@ function go(from,to,over){
   return {cagr:Math.pow(1+m.totalPnlPct,1/yrs)-1,dd:m.maxDD,trades:m.trades,pf:m.profitFactor,win:m.winRate,cash:b.snapshot?undefined:undefined};
 }
 const iT=U.dates.findIndex(d=>d>='2019-01-01');
-const W=[['2013-26',260,U.dates.length],['2013-18',260,iT],['2019-26',iT,U.dates.length]];
+const i13=U.dates.findIndex(d=>d>='2013-01-01');
+// PB_WINDOWS=holdout: only the years before the original study (needs files that start earlier, see research_ml/fetch_india.py --from)
+const W=process.env.PB_WINDOWS==='holdout'?[['pre-2013',260,i13]]:[['2013-26',260,U.dates.length],['2013-18',260,iT],['2019-26',iT,U.dates.length]];
+if(W[0][2]-W[0][1]<250)throw new Error('window too short: '+U.dates[W[0][1]]+' to '+U.dates[W[0][2]-1]);
+console.log('data',U.names.length,'indices',U.dates[0],'->',U.dates[U.dates.length-1],'| window starts',U.dates[W[0][1]]);
 const vi=+process.argv[2];const [vn,vo]=V[vi];
 const out=[];
 for(const adaptive of [false,true]) for(const cost of [1,2]) for(const [wn,a,z] of W){
@@ -26,5 +30,5 @@ for(const adaptive of [false,true]) for(const cost of [1,2]) for(const [wn,a,z] 
   const r=go(a,z,over);
   out.push({v:vn,adaptive,cost,w:wn,cagr:+(r.cagr*100).toFixed(2),dd:+(r.dd*100).toFixed(1),trades:r.trades,pf:+(r.pf||0).toFixed(2),win:+((r.win||0)*100).toFixed(0)});
 }
-require('fs').writeFileSync('/tmp/exit_'+vi+'.json',JSON.stringify(out));
+require('fs').writeFileSync(OUT+vi+'.json',JSON.stringify(out));
 console.log('done',vn);
