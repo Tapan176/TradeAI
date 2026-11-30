@@ -3,6 +3,7 @@
  * Yahoo Finance chart API (NSE indices/stocks, commodities, FX, global indices) + Coinbase (Kraken fallback) for crypto. Free, no keys. */
 const UPX = require('./upstox.js');
 const CF = require('./cryptofeeds.js');
+const HIST = require('./history.js');
 const UA = { 'User-Agent': 'Mozilla/5.0 paperbot-lab/1.0', Accept: 'application/json' };
 const YH = 'https://query1.finance.yahoo.com/v8/finance/chart/';
 async function jget(url, ms) {
@@ -23,10 +24,12 @@ function inst(sym) {
 }
 /* is the instrument's market open right now? (entries allowed window for Indian cash/index: 09:30-15:15 IST) */
 function istParts(ms) { const d = new Date((ms || Date.now()) + 5.5 * 3600e3); return { day: d.getUTCDay(), mins: d.getUTCHours() * 60 + d.getUTCMinutes(), date: d.toISOString().slice(0, 10) }; }
+/* US daylight saving: second Sunday of March to the first Sunday of November */
+function usSummer(ms) { const d = new Date(ms || Date.now()), y = d.getUTCFullYear(), sunday = (month, n) => Date.UTC(y, month, 1 + (7 - new Date(Date.UTC(y, month, 1)).getUTCDay()) % 7 + 7 * (n - 1)); return d.getTime() >= sunday(2, 2) && d.getTime() < sunday(10, 1); }
 function sessionOpen(meta, ms) {
   if (meta.sess === '24x7') return true;
   if (meta.sess === 'IN') { const t = istParts(ms); return t.day >= 1 && t.day <= 5 && t.mins >= 555 && t.mins <= 930; }
-  if (meta.sess === 'MCX') { const t = istParts(ms); return t.day >= 1 && t.day <= 5 && t.mins >= 540 && t.mins <= 1410; }   // 09:00-23:30 IST
+  if (meta.sess === 'MCX') { const t = istParts(ms); return t.day >= 1 && t.day <= 5 && t.mins >= 540 && t.mins <= (usSummer(ms) ? 1410 : 1435); }   // 09:00 to 23:30 IST, 23:55 while the US is off daylight saving
   const d = new Date(ms || Date.now()); return d.getUTCDay() >= 1 && d.getUTCDay() <= 5;
 }
 function minsToClose(meta, ms) { if (meta.sess !== 'IN') return 1e9; const t = istParts(ms); return 930 - t.mins; }
@@ -109,6 +112,13 @@ async function chartHistory(sym, tf) {
   if (m.src === 'upstox') throw new Error('no candles for this instrument');
   return Object.assign(await candles(sym, tf, tf === '1d' ? 60000 : 20000), { key: null });
 }
+/* older candles for a chart scrolled to its left edge. Yahoo symbols have no paging: the page they get is the whole history. */
+async function chartOlder(sym, tf, before) {
+  tf = TF[tf] ? tf : '15m'; const m = inst(sym), key = m.src === 'upstox' ? sym : m.book === 'IN' && UPX.configured() ? UPX.keyFor(sym) : null;
+  if (key) return UPX.chartOlder(key, tf, before);
+  if (m.src === 'coinbase') { const cs = await CF.older(sym, tf, before); return { candles: cs, done: !cs.length }; }
+  return { candles: [], done: true };
+}
 /* candles(sym, tf) -> { candles:[{t,o,h,l,c,v}], meta, src } ; the last candle may be still forming (see closedCount) */
 async function candles(sym, tf, ttlMs) {
   tf = TF[tf] ? tf : '15m'; const m = inst(sym);
@@ -133,7 +143,9 @@ async function history15(sym, days) {
     }
     const seen = new Set(); return out.sort((a, b) => a.t - b.t).filter(x => !seen.has(x.t) && seen.add(x.t));
   }
-  if (m.book === 'IN' && UPX.configured() && UPX.keyFor(sym)) { const cs = await UPX.candlesRange(UPX.keyFor(sym), 'minutes', 15, Date.now() - days * 86400e3, Date.now()); if (cs.length > 300) return cs; }
+  if (m.book === 'IN' && UPX.configured() && UPX.keyFor(sym)) {
+    try { const s = await HIST.stored15(UPX.keyFor(sym), days); if (s && s.length > 300) return s; } catch (e) { UPXERR = e.message; }   // the database copy saves re-downloading years
+    const cs = await UPX.candlesRange(UPX.keyFor(sym), 'minutes', 15, Date.now() - days * 86400e3, Date.now()); if (cs.length > 300) return cs; }
   const j = await ygate(YH + encodeURIComponent(sym) + '?range=' + Math.min(days, 59) + 'd&interval=15m&includePrePost=false', { ttl: 6 * 3600e3, pri: 0, ms: 30000 });
   const r = j.chart && j.chart.result && j.chart.result[0]; if (!r || !r.timestamp) throw new Error('no history for ' + sym);
   const q = r.indicators.quote[0], out = []; r.timestamp.forEach((t, i) => { if (q.open[i] == null || q.close[i] == null || q.high[i] == null || q.low[i] == null) return; out.push({ t, o: q.open[i], h: q.high[i], l: q.low[i], c: q.close[i], v: q.volume ? (q.volume[i] || 0) : 0 }); });
@@ -148,9 +160,9 @@ async function quote(sym, slow) {   // slow = chart-only symbols: longer cache s
   if (!last) throw new Error('no quote for ' + sym);
   let prev = null;
   if (d && d.candles.length) {
-    const dc = d.candles, lastDay = new Date((dc[dc.length - 1].t + (m.sess === 'IN' ? 19800 : 0)) * 1000).toISOString().slice(0, 10), today = new Date((Date.now() + (m.sess === 'IN' ? 19800e3 : 0))).toISOString().slice(0, 10);
+    const ist = m.sess === 'IN' || m.sess === 'MCX', dc = d.candles, lastDay = new Date((dc[dc.length - 1].t + (ist ? 19800 : 0)) * 1000).toISOString().slice(0, 10), today = new Date((Date.now() + (ist ? 19800e3 : 0))).toISOString().slice(0, 10);
     prev = lastDay === today && dc.length > 1 ? dc[dc.length - 2].c : dc[dc.length - 1].c;
   }
   return { sym, name: m.name, cur: m.cur, price: last.c, prev, chg: prev ? last.c / prev - 1 : null, t: last.t, open: sessionOpen(m) };
 }
-module.exports = { chartHistory, upxErr, ygate, ygStatus, history15, sleep, inst, candles, closedBars, quote, sessionOpen, minsToClose, istParts, TF, NAMES };
+module.exports = { chartOlder, chartHistory, upxErr, ygate, ygStatus, history15, sleep, inst, candles, closedBars, quote, sessionOpen, minsToClose, istParts, TF, NAMES };

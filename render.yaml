@@ -24,6 +24,9 @@ services:
       - key: SELF_URL
         sync: false
       # ---- AI Lab (all optional except the LLM key; set these in the Render dashboard, never in git) ----
+      # NVIDIA has its own settings (NVIDIA_MODELS optional); when this key is set it is used instead of the LLM_ ones
+      - key: NVIDIA_API_KEY
+        sync: false
       - key: LLM_API_KEY
         sync: false
       - key: LLM_BASE_URL
@@ -37,6 +40,11 @@ services:
       - key: LAB_SYMS
         value: "^NSEI,^NSEBANK,RELIANCE.NS,HDFCBANK.NS,BTC-USD,ETH-USD"
       - key: UPSTOX_TOKEN
+        sync: false
+      # Postgres (Supabase): account backups and long price history. Run db/schema.sql once. The service key is a secret.
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_KEY
         sync: false
       - key: LAB_MAX_COST_R
         sync: false

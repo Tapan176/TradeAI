@@ -382,7 +382,7 @@ async function chart(sym, tf) {
   return { sym, name: meta.name, cur: meta.cur, tf, shift: sh, src: r.src, candles: r.candles.slice(-2500), markers, lines, open: D.sessionOpen(meta), now: Date.now() };
 }
 /* the nearest MCX futures (live through Upstox) join the watchlist and the chart strip */
-const mcxSyms = () => (UPX.configured() ? UPX.mcxFront(['GOLD', 'SILVER', 'CRUDEOIL', 'NATURALGAS', 'COPPER']).map(i => i.key) : []);
+const mcxSyms = () => (UPX.configured() ? UPX.mcxFront().map(i => i.key) : []);
 const watchSyms = () => SYMS.concat(EXTRA.filter(x => SYMS.indexOf(x) < 0), mcxSyms());
 async function prices() {
   const list = watchSyms(); const out = await Promise.all(list.map(s => D.quote(s, SYMS.indexOf(s) < 0).catch(() => null)));

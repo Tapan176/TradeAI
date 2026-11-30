@@ -70,15 +70,19 @@ async function upstash(cmd, body) {
   if (!r.ok) throw new Error('upstash ' + r.status);
   return r.json();
 }
-const LAB = require('./lab/index.js'), zlib = require('zlib'), VAULT = require('./lab/vault.js');
+const LAB = require('./lab/index.js'), zlib = require('zlib'), VAULT = require('./lab/vault.js'), DB = require('./lab/pgstore.js'), HIST = require('./lab/history.js');
 const enc = obj => 'gz:' + zlib.gzipSync(JSON.stringify(obj), { level: 6 }).toString('base64');
 const dec = str => { if (!str) return null; const s = String(str); return JSON.parse(s.startsWith('gz:') ? zlib.gunzipSync(Buffer.from(s.slice(3), 'base64')).toString('utf8') : s); };
 const lastSaved = {}, vaultQ = {};
-// Save order of safety: local file (instant, but wiped on every Render restart) -> Upstash (survives restarts; compressed, only when changed) -> GitHub vault (batched, see vaultStates)
+// Save order of safety: local file (instant, but wiped on every Render restart) -> Upstash and Postgres (survive restarts) -> GitHub vault (batched, see vaultStates)
+const stamps = {};
+/* savedAt says when the content last changed, so a restore can tell which backup is newer */
+function stamped(name, obj) { const o = Object.assign({}, obj); delete o.savedAt; const h = require('crypto').createHash('sha1').update(JSON.stringify(o)).digest('hex'), s = stamps[name]; if (!s || s.h !== h) stamps[name] = { h, at: Date.now() }; o.savedAt = stamps[name].at; return o; }
 async function persist(name, obj) {
-  const z = enc(obj);
+  const z = enc(stamped(name, obj));
   try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(fsKey(name), z); } catch (e) { /* ephemeral FS ok */ }
   vaultQ[name] = z;
+  if (DB.configured() && lastSaved['db:' + name] !== z) { try { await DB.saveState(name, z); lastSaved['db:' + name] = z; } catch (e) { console.error('persist database', name, e.message); } }
   if (UP_URL && UP_TOK && lastSaved[name] !== z) {
     if (z.length >= 950000) { console.error('persist', name, 'too big for upstash even compressed:', z.length); return; }
     try { await upstash('set/' + upKey(name), z); lastSaved[name] = z; } catch (e) { console.error('persist', name, e.message); }
@@ -88,10 +92,15 @@ const RESTORED = {};   // slot -> where its saved state came from at boot (absen
 async function restore(name) {
   try { if (UP_URL && UP_TOK) { const r = await upstash('get/' + upKey(name)); if (r && r.result) { console.log('restored', name, 'from upstash'); RESTORED[name] = 'Upstash'; return dec(r.result); } } } catch (e) { console.error('restore', name, e.message); }
   try { const o = dec(fs.readFileSync(fsKey(name), 'utf8')); if (o) { console.log('restored', name, 'from file'); RESTORED[name] = 'local file'; return o; } } catch (e) { /* none */ }
-  try { if (VAULT.configured()) { const t = await VAULT.get('State/slot-' + name + '.json.gz64'); if (t) { console.log('restored', name, 'from vault'); RESTORED[name] = 'vault'; return dec(t); } } } catch (e) { console.error('restore vault', name, e.message); }
+  // Postgres and the vault are both off this machine: take whichever holds the newer state (a failing database must not roll accounts back)
+  const found = [];
+  if (DB.configured()) { try { const t = await DB.loadState(name); if (t) found.push({ from: 'database', o: dec(t) }); } catch (e) { console.error('database restore', name, e.message); } }
+  try { if (VAULT.configured()) { const t = await VAULT.get('State/slot-' + name + '.json.gz64'); if (t) found.push({ from: 'vault', o: dec(t) }); } } catch (e) { console.error('vault restore', name, e.message); }
+  const best = found.filter(x => x.o).sort((a, b) => (b.o.savedAt || 0) - (a.o.savedAt || 0))[0];
+  if (best) { console.log('restored', name, 'from', best.from); RESTORED[name] = best.from; return best.o; }
   return null;
 }
-const persistMode = () => [UP_URL && UP_TOK ? 'upstash' : null, VAULT.configured() ? 'vault' : null, 'file'].filter(Boolean).join('+');
+const persistMode = () => [UP_URL && UP_TOK ? 'upstash' : null, DB.configured() ? 'postgres' : null, VAULT.configured() ? 'vault' : null, 'file'].filter(Boolean).join('+');
 async function vaultStates(why) {   // slot snapshots into the GitHub vault: infrequent on purpose (keeps the repo small)
   if (!VAULT.configured()) return; const ks = Object.keys(vaultQ); if (!ks.length) return;
   ks.forEach(n => VAULT.put('State/slot-' + n + '.json.gz64', vaultQ[n])); try { await VAULT.flush(why || 'Slot state snapshot'); } catch (e) { console.error('vault states', e.message); }
@@ -639,7 +648,24 @@ function priceProblem(n) {
 }
 
 /* ---------- one ledger of every paper trade (all books and AI Lab bots) with the reason and levels, for the Trades screen ---------- */
-function ledger() {
+/* Closed-trade totals of one account from its whole history (the list sent to the page is shortened, so the page cannot add these up itself). Days are IST. */
+function tally(list, when) {
+  const day = t => new Date(t + 19800000).toISOString().slice(0, 10), today = day(Date.now()), o = { n: 0, wins: 0, pnl: 0, today: 0, fees: 0 };
+  for (const t of list) { if (!isFinite(t.pnl)) continue; o.n++; o.pnl += t.pnl; o.fees += t.fees || 0; if (t.pnl > 0) o.wins++; const at = when(t); if (at && day(at) === today) o.today += t.pnl; }
+  return o;
+}
+/* every account that can hold trades, listed even before its first one */
+function ledgerAccounts() {
+  const out = [];
+  Object.keys(slots).forEach(n => { const s = slots[n], S = s.bot && s.bot.state; if (n === 'practice' || !S) return;
+    out.push({ id: n, kind: 'book', name: DEFS[n].label.split(' · ')[0], by: [Object.assign({ cur: S.cfg && S.cfg.currency || '$' }, tally(S.trades || [], t => t.closeTs))] }); });
+  try { const B = LAB.state.bots; Object.keys(B).forEach(id => { const b = B[id];
+    out.push({ id, kind: 'lab', name: 'AI Lab ' + id + ' · ' + b.name, by: [['IN', '₹'], ['CRYPTO', '$']].map(m => Object.assign({ cur: m[1] }, tally(b.trades.filter(t => t.book === m[0]), t => t.closeT * 1000))) }); }); } catch (e) { /* lab not ready */ }
+  return out;
+}
+/* full: every stored closed trade (for the CSV download). Otherwise the newest LEDGER_NEWEST overall plus each account's newest LEDGER_EACH, so a quiet account is never crowded out. */
+const LEDGER_NEWEST = 400, LEDGER_EACH = 40;
+function ledger(full) {
   const open = [], closed = [];
   slotPositions().forEach(x => {
     if (x.slot === 'practice' || !x.ready) return; const S = slots[x.slot].bot.state, raw = {}; (S.positions || []).forEach(p => { raw[p.id] = p; });
@@ -648,15 +674,17 @@ function ledger() {
     x.positions.forEach(p => { const q = raw[p.id] || {}, cost = q.cost != null ? q.cost : null, risk = p.risk != null ? p.risk : (q.qty && q.stopDist0 ? q.qty * q.stopDist0 : null);
       open.push(Object.assign(base(p), { noTarget: !!p.noTarget, stop0: p.stop0 != null ? p.stop0 : null, vote: p.vote != null ? p.vote : null, cantExit: blocked, priceAge: age, name: p.name, side: p.side, qty: p.qty, lotSize: p.lotSize || null, entry: p.entry, price: p.price, notional: cost != null ? cost : (p.margin != null ? p.margin : null), margin: p.margin != null ? p.margin : null,
         stop: p.stop, target: p.tp, pnl: p.pnl, pnlPct: p.pnlPct, risk, r: risk && p.pnl != null ? p.pnl / risk : null, fees: q.entryFee != null ? q.entryFee : null, openTs: p.openTs, why: q.why || null, conf: q.conf != null ? q.conf : null, regime: q.ctx && q.ctx.trend ? q.ctx.trend : null, legsText: p.legsText || null })); });
-    (S.trades || []).slice(-100).forEach(t => {
+    (S.trades || []).slice(full ? 0 : -100).forEach(t => {
       closed.push(Object.assign(base(t), { noTarget: t.tp === null || (t.stop != null && t.tp != null && t.tp - t.entry >= 10 * (t.entry - t.stop)), name: t.symbol, side: t.dir || 'LONG', qty: t.qty, lotSize: t.lotSize || null, entry: t.entry, exit: t.exit, notional: t.qty && t.entry && !t.lotSize ? t.qty * t.entry : null, stop: t.stop != null ? t.stop : null, target: t.tp != null ? t.tp : null,
         pnl: t.pnl, pnlPct: t.pnlPct, r: t.r, fees: t.fees, risk: t.riskAmt != null ? t.riskAmt : t.r ? Math.abs(t.pnl / t.r) : null, openTs: t.openTs || null, closeTs: t.closeTs || null, why: t.why || null, conf: t.conf != null ? t.conf : null, exitReason: t.reason, held: t.held, regime: t.arm ? String(t.arm).split('|')[1] || null : null,
         legs: t.legs && (t.legs.length > 1 || t.lotSize) ? t.legs : null }));
     });
   });
-  try { const L = LAB.ledger(100); open.push(...L.open); closed.push(...L.closed); } catch (e) { /* lab not ready */ }
+  try { const L = LAB.ledger(full ? Infinity : 100); open.push(...L.open); closed.push(...L.closed); } catch (e) { /* lab not ready */ }
   closed.sort((a, b) => (b.closeTs || 0) - (a.closeTs || 0));
-  return { ts: Date.now(), open, closed: closed.slice(0, 500), totalClosed: closed.length };
+  const seen = {}, shown = full ? closed : closed.filter((t, i) => { seen[t.acct] = (seen[t.acct] || 0) + 1; return i < LEDGER_NEWEST || seen[t.acct] <= LEDGER_EACH; });
+  const accounts = ledgerAccounts();
+  return { ts: Date.now(), open, closed: shown, accounts, totalClosed: accounts.reduce((a, x) => a + x.by.reduce((b, c) => b + c.n, 0), 0) };
 }
 
 /* ---------- live stream: one SSE channel that pushes money + positions + prices the moment they change ---------- */
@@ -683,7 +711,8 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/healthz') return send(200, { ok: true, up: process.uptime() | 0, slots: summary().map(s => ({ slot: s.slot, ready: s.ready, feed: s.feed })) });
   if (url.pathname === '/api/slots') return send(200, summary());
   if (url.pathname === '/api/positions') return send(200, slotPositions());
-  if (url.pathname === '/api/ledger') return send(200, ledger());
+  if (url.pathname === '/api/history/status') return send(200, HIST.status());
+  if (url.pathname === '/api/ledger') return send(200, ledger(url.searchParams.get('full') === '1'));
   if (url.pathname === '/api/funds') return send(200, funds());
   if (url.pathname === '/api/acct') {   // light per-account payload for the account page (no candles): money, open positions, recent trades, log, equity path, editable amounts
     const n = url.searchParams.get('slot') || '', s = slots[n]; if (!s) return send(404, { error: 'unknown account' });
@@ -791,8 +820,12 @@ const server = http.createServer(async (req, res) => {
     try {
       const c = await UPX.chainView(u, url.searchParams.get('e') || ''); let rows = c.rows;
       if (url.searchParams.get('all') !== '1' && c.spot > 0) { let at = 0; rows.forEach((r, i) => { if (Math.abs(r.k - c.spot) < Math.abs(rows[at].k - c.spot)) at = i; }); const n = Math.min(60, Math.max(5, +url.searchParams.get('n') || 15)); rows = rows.slice(Math.max(0, at - n), at + n + 1); }
-      return send(200, Object.assign({}, c, { rows, totalStrikes: c.rows.length, underlyings: Object.keys(UPX.CHAIN_UNDS), marketOpen: marketOpen(istNow()) }));
+      return send(200, Object.assign({}, c, { rows, totalStrikes: c.rows.length, underlyings: UPX.chainUnderlyings().indices, stocks: UPX.chainUnderlyings().stocks, commodities: UPX.mcxUnderlyings(), marketOpen: c.commodity ? LABD.sessionOpen({ sess: 'MCX' }) : marketOpen(istNow()) }));
     } catch (e) { return send(502, { error: String(e.message || e).slice(0, 200) }); }
+  }
+  if (url.pathname === '/api/candles' && url.searchParams.has('before')) {   // older page for a scrolled chart
+    const before = Math.floor(+url.searchParams.get('before')); if (!(before > 0 && before < Date.now() / 1000 + 86400)) return send(400, { error: 'before must be a past time in seconds' });
+    try { return send(200, await LABD.chartOlder(String(url.searchParams.get('sym') || '^NSEI').slice(0, 60), url.searchParams.get('tf') || '15m', before)); } catch (e) { return send(502, { error: String(e.message || e).slice(0, 200) }); }
   }
   if (url.pathname === '/api/candles') { try { return send(200, await LAB.chart(url.searchParams.get('sym') || '^NSEI', url.searchParams.get('tf') || '15m')); } catch (e) { return send(502, { error: String(e.message || e) }); } }
   if (req.method === 'POST' && url.pathname === '/api/lab/tg/ingest') {
@@ -879,6 +912,12 @@ function liveStops() {
   });
 }
 
+/* instruments whose long history is copied into the database: what the accounts and the AI Lab trade, plus the front MCX futures. HISTORY_SYMS replaces the list. */
+function historyKeys() {
+  const own = (process.env.HISTORY_SYMS || '').split(',').map(s => s.trim()).filter(Boolean);
+  const syms = own.length ? own : ['^NSEI', '^NSEBANK', '^INDIAVIX', '^CNXIT'].concat(Object.values(IN_SYMS), STOCK_DEFS.instocks.syms.map(s => s + '.NS'));
+  return syms.map(s => UPX.keyFor(s)).concat(own.length ? [] : LAB.streamKeys()).filter(Boolean);
+}
 async function saveAll() { for (const n of Object.keys(slots)) { const s = slots[n]; if (s.bot && n !== 'practice') await persist(n, s.bot.state); } }
 /* Push account state to the vault soon after any trade opens or closes. A restart or deploy restores from the vault, and the
  * 150-minute snapshot alone could bring back hours-old accounts (trades lost, or closed trades reappearing as open). */
@@ -911,6 +950,7 @@ function watchTrades() {
   })().catch(e => console.error('fresh start', e.message));
   for (const n of order) setInterval(() => loop(slots[n]), n === 'practice' ? Math.max(2000, POLL / 2) : (n === 'nse' || n === 'fno') ? (+process.env.NSE_POLL_MS || 30000) : (n === 'instocks' || n === 'gstocks' || n === 'macro') ? (+process.env.STOCKS_POLL_MS || 300000) : POLL);
   setInterval(saveAll, +process.env.SAVE_MS || 120000);
+  HIST.start(historyKeys);
   setInterval(watchTrades, 5000);
   if (UPX.configured()) { setTimeout(streamSubscribe, +process.env.STREAM_FIRST_MS || 15000); setInterval(streamSubscribe, 5 * 60000); setInterval(liveStops, +process.env.STREAM_STOP_MS || 2000); }
   setInterval(() => vaultStates(), (+process.env.VAULT_STATE_MIN || 150) * 60000);

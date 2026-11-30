@@ -41,8 +41,8 @@ async function search(q) {
   q = String(q || '').trim().slice(0, 40); if (q.length < 1) return [];
   if (Date.now() - SQ.at > 60000) { SQ.at = Date.now(); SQ.n = 0; }
   const ql = q.toLowerCase(), out = [], seen = new Set(), add = (sym, name, group, src) => { if (seen.has(sym)) return; seen.add(sym); out.push({ sym, name, group, src }); };
-  const KIND = { index: 'index', stock: 'stock', future: 'futures', commodity: 'MCX futures' };   // Upstox first: exchange data for indices, stocks, F&O and MCX
-  try { UPX.search(q, 12).forEach(i => add(i.key, i.kind === 'future' || i.kind === 'commodity' ? i.sym : i.name + (i.kind === 'stock' ? ' (' + i.sym + ')' : ''), (i.kind === 'commodity' ? '' : 'NSE ') + KIND[i.kind] + (i.expiry ? ' · expires ' + i.expiry : '') + ' · Upstox', 'upstox')); } catch (e) { /* instruments not loaded */ }
+  const KIND = { index: 'index', stock: 'stock', future: 'futures', commodity: 'MCX futures', option: 'option' };   // Upstox first: exchange data for indices, stocks, F&O and MCX
+  try { UPX.search(q, 20).forEach(i => add(i.key, i.kind !== 'stock' && i.kind !== 'index' ? i.sym : i.name + (i.kind === 'stock' ? ' (' + i.sym + ')' : ''), (i.label ? i.label + ' ' : i.kind === 'commodity' ? '' : 'NSE ') + KIND[i.kind] + (i.expiry ? ' · expires ' + i.expiry : '') + ' · Upstox', 'upstox')); } catch (e) { /* instruments not loaded */ }
   FLAT.filter(x => x.n.toLowerCase().indexOf(ql) >= 0 || x.sym.toLowerCase().indexOf(ql) >= 0).slice(0, 12).forEach(x => add(x.sym, x.n, x.g, 'catalog'));
   try { (await coinbase()).filter(p => p.name.toLowerCase().indexOf(ql) === 0 || p.sym.toLowerCase().indexOf(ql) === 0).slice(0, 8).forEach(p => add(p.sym, p.name, 'Crypto (Coinbase)', 'coinbase')); } catch (e) { /* optional */ }
   if (q.length >= 2 && ++SQ.n <= 20) {

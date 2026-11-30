@@ -31,10 +31,19 @@ Open your Render `https://…onrender.com` URL in Chrome → ⋮ menu → **Inst
 `node server.js` then open http://localhost:3000, or use the standalone exe/launcher (see `desktop/`).
 
 ## Upstox (Indian market data, read-only)
-Set UPSTOX_TOKEN (Analytics Token). Used for: live prices over the Upstox WebSocket (NSE books are marked to market and stops checked every 2 s while NSE is open), chart history (1m to 1d, NSE indices, stocks, futures, MCX futures), instrument search, the Option chain screen (price, OI, IV, greeks) and the F&O bot's chain. Needs Node 22 (the Dockerfile uses it); without WebSocket or token the older REST feeds are used. Status: GET /api/feeds (stream). US stocks are not on Upstox and stay on Yahoo.
+Set UPSTOX_TOKEN (Analytics Token). Used for: live prices over the Upstox WebSocket (NSE books are marked to market and stops checked every 2 s while NSE is open), chart history (1m to 1d, NSE indices, stocks, futures, MCX futures), instrument search, the Option chain screen (price, OI, IV, greeks; NSE/BSE indices, stocks and MCX commodity options such as crude oil, gold, silver and their minis) and the F&O bot's chain. The bots do not trade MCX. Chart search covers every instrument in Upstox's NSE, BSE and MCX files (options need two words, e.g. NIFTY 26000 CE); scrolling a chart left loads older candles (minutes from 2022, daily from 2000). CHART_REQ_PER_MIN (90) caps chart calls to Upstox so viewers cannot use up the bots' quota. Needs Node 22 (the Dockerfile uses it); without WebSocket or token the older REST feeds are used. Status: GET /api/feeds (stream). US stocks are not on Upstox and stay on Yahoo.
+
+## Database (Postgres on Supabase, optional)
+1. Run [db/schema.sql](db/schema.sql) once in the project (SQL editor).
+2. In Render set SUPABASE_URL (the project URL) and SUPABASE_SERVICE_KEY (a secret key: server only, never in git, chat or a page).
+
+Then every account is also backed up to Postgres, and Upstox history is copied in while NSE is closed: 1-minute candles from 2022 and daily candles from 2000 for the traded instruments (HISTORY_SYMS replaces the list, HISTORY_FROM_YEAR, HISTORY_MAX_MB 400, HISTORY_GAP_MS 4000). The backtester reads the stored history once it covers the span. Progress: GET /api/history/status.
 
 ## LLM
-LLM_API_KEY: an NVIDIA NIM key (nvapi-...) selects NVIDIA NIM automatically; otherwise OpenRouter or LLM_BASE_URL. LLM_MODELS overrides the model list.
+Two separate sets of settings:
+- NVIDIA: NVIDIA_API_KEY (starts with nvapi-). Optional NVIDIA_MODELS (comma list; names NVIDIA does not offer are skipped) and NVIDIA_BASE_URL (default https://integrate.api.nvidia.com/v1). When this key is set, it is used.
+- OpenRouter or another service: LLM_API_KEY, LLM_BASE_URL, LLM_MODELS, LLM_FALLBACK. Used only while NVIDIA_API_KEY is empty.
+LLM_PAUSED, LLM_DAILY_CAP, LLM_RPM and LLM_TIMEOUT_MS apply to whichever is in use.
 
 ## Env vars
 Exits: the AI Lab uses a 1.5×ATR stop and a 2.5×ATR target; the daily books exit on a wide trailing stop or their exit signal (their very distant placeholder target is shown as "no target"). LAB_TARGETS=off makes the AI Lab trail its stop with no target; EXIT_TARGETS=off removes target exits from the paper books. Every trade open/close pushes the account state to the vault within VAULT_TRADE_SEC (60) seconds, so a restart or deploy restores it.
@@ -71,7 +80,7 @@ Four paper bots trade the same live 15-minute data with identical fees and risk,
 
 Environment variables (set in Render -> Environment):
 
-- `LLM_API_KEY` (required for B, C, C0): OpenRouter key. Optional `LLM_BASE_URL`, `LLM_MODELS` (comma list), `LLM_DAILY_CAP`.
+- `NVIDIA_API_KEY` or `LLM_API_KEY` (one is required for B, C, C0): see the LLM section above.
 - `VAULT_REPO` (`owner/name`) and `VAULT_TOKEN` (fine-grained PAT, Contents read/write on that one private repo): bot writes Obsidian-ready notes under `Bot/` and restores its state from there after restarts.
 - `TG_CHANNEL`: public channel username. Calls posted after the bot starts are tracked; old posts are ignored.
 - `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` (optional): survives restarts without waiting for the vault.

@@ -1,7 +1,7 @@
 'use strict';
 // Upstox end to end against a fake exchange on this machine: instrument files, REST, and a WebSocket speaking protobuf.
 // The real server must (1) stop out a position on a streamed tick, (2) search and chart Upstox instruments incl. MCX,
-// (3) serve the option chain with greeks, (4) show live prices.  node test/upstox_stream_test.js
+// (3) serve option chains with greeks (NSE, and MCX built from quotes), (4) show live prices, (5) search every instrument and page back through history.  node test/upstox_stream_test.js
 const http = require('http'), crypto = require('crypto'), zlib = require('zlib'), fs = require('fs'), os = require('os'), path = require('path'), assert = require('assert'), { spawn } = require('child_process');
 const ROOT = path.join(__dirname, '..'), TOKEN = 'stream-test-token', sleep = ms => new Promise(r => setTimeout(r, ms));
 const F = require('../lab/upstox-feed.js');
@@ -30,11 +30,17 @@ const day = ms => new Date(ms + 19800e3).toISOString().slice(0, 10), soon = n =>
 const NSE = [
   { segment: 'NSE_INDEX', name: 'Nifty 50', trading_symbol: 'NIFTY', instrument_key: 'NSE_INDEX|Nifty 50', instrument_type: 'INDEX' },
   { segment: 'NSE_EQ', instrument_type: 'EQ', name: 'RELIANCE INDUSTRIES', trading_symbol: 'RELIANCE', instrument_key: 'NSE_EQ|INE002A01018', lot_size: 1 },
-  { segment: 'NSE_FO', instrument_type: 'FUT', name: 'RELIANCE', underlying_symbol: 'RELIANCE', trading_symbol: 'RELIANCE FUT TEST', instrument_key: 'NSE_FO|1', expiry: soon(20) }];
+  { segment: 'NSE_FO', instrument_type: 'FUT', name: 'RELIANCE', underlying_symbol: 'RELIANCE', trading_symbol: 'RELIANCE FUT TEST', instrument_key: 'NSE_FO|1', expiry: soon(20) },
+  { segment: 'NSE_FO', instrument_type: 'CE', name: 'RELIANCE', underlying_symbol: 'RELIANCE', underlying_key: 'NSE_EQ|INE002A01018', trading_symbol: 'RELIANCE 1000 CE SOON', instrument_key: 'NSE_FO|2', expiry: soon(20), strike_price: 1000 }];
+const BSE = [{ segment: 'BSE_EQ', instrument_type: 'A', name: 'ONLY ON BOMBAY LTD', trading_symbol: 'ONLYBSE', instrument_key: 'BSE_EQ|INE000000001' },
+  { segment: 'BSE_FO', instrument_type: 'CE', name: 'BANKEX', underlying_symbol: 'BANKEX', underlying_key: 'BSE_INDEX|BANKEX', trading_symbol: 'BANKEX 60000 CE SOON', instrument_key: 'BSE_FO|9', expiry: soon(9), strike_price: 60000 }];
 const MCX = [
   { segment: 'MCX_FO', instrument_type: 'FUT', name: 'GOLD', underlying_symbol: 'GOLD', trading_symbol: 'GOLD FUT NEAR', instrument_key: 'MCX_FO|100', expiry: soon(10) },
   { segment: 'MCX_FO', instrument_type: 'FUT', name: 'GOLD', underlying_symbol: 'GOLD', trading_symbol: 'GOLD FUT FAR', instrument_key: 'MCX_FO|101', expiry: soon(70) },
-  { segment: 'MCX_FO', instrument_type: 'FUT', name: 'GOLD', underlying_symbol: 'GOLD', trading_symbol: 'GOLD FUT OLD', instrument_key: 'MCX_FO|99', expiry: soon(-5) }];
+  { segment: 'MCX_FO', instrument_type: 'FUT', name: 'GOLD', underlying_symbol: 'GOLD', trading_symbol: 'GOLD FUT OLD', instrument_key: 'MCX_FO|99', expiry: soon(-5) },
+  { segment: 'MCX_FO', instrument_type: 'FUT', name: 'CRUDE OIL', underlying_symbol: 'CRUDEOILM', trading_symbol: 'CRUDEOILM FUT NEAR', instrument_key: 'MCX_FO|500', expiry: soon(18) }];
+for (let k = 3000; k <= 9000; k += 50) ['CE', 'PE'].forEach(t => MCX.push({ segment: 'MCX_FO', instrument_type: t, name: 'CRUDE OIL', underlying_symbol: 'CRUDEOILM', underlying_key: 'MCX_FO|500', trading_symbol: 'CRUDEOILM ' + k + ' ' + t + ' SOON', instrument_key: 'MCX_FO|' + t + k, expiry: soon(15), strike_price: k, lot_size: 10 }));
+const asked = { quotes: [], greeks: [] };
 const price = { 'NSE_EQ|INE002A01018': 1000, 'NSE_INDEX|Nifty 50': 26000, 'MCX_FO|100': 98000 };
 let sockets = [], subs = new Set(), authSeen = [];
 const candles = () => Array.from({ length: 40 }, (_, i) => [new Date(Date.now() - i * 900e3).toISOString(), 100, 102, 99, 101, 1000, 0]);
@@ -55,10 +61,18 @@ const srv = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x'), send = (j, code) => { res.writeHead(code || 200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(j)); };
   if (u.pathname.endsWith('NSE.json.gz')) return res.end(zlib.gzipSync(JSON.stringify(NSE)));
   if (u.pathname.endsWith('MCX.json.gz')) return res.end(zlib.gzipSync(JSON.stringify(MCX)));
+  if (u.pathname.endsWith('BSE.json.gz')) return res.end(zlib.gzipSync(JSON.stringify(BSE)));
   if (req.headers.authorization !== 'Bearer ' + TOKEN) return send({ status: 'error' }, 401);
   authSeen.push(u.pathname);
   if (u.pathname === '/v3/feed/market-data-feed/authorize') return send({ status: 'success', data: { authorized_redirect_uri: 'ws://127.0.0.1:' + srv.address().port + '/feed?code=once' } });
-  if (u.pathname.startsWith('/v3/historical-candle/')) return send({ status: 'success', data: { candles: candles() } });
+  if (u.pathname.startsWith('/v3/historical-candle/')) {   // dated requests answer with bars inside the asked dates, like Upstox
+    const m = /\/(\d{4}-\d\d-\d\d)\/\d{4}-\d\d-\d\d$/.exec(u.pathname), end = m ? Math.min(Date.now(), Date.parse(m[1] + 'T15:00:00+05:30')) : Date.now();
+    return send({ status: 'success', data: { candles: m ? Array.from({ length: 40 }, (_, i) => [new Date(end - i * 900e3).toISOString(), 100, 102, 99, 101, 1000, 0]) : candles() } });
+  }
+  if (u.pathname === '/v2/market-quote/quotes') { const keys = u.searchParams.get('instrument_key').split(','); asked.quotes.push(keys.length);
+    return send({ status: 'success', data: Object.fromEntries(keys.map(k => [k.replace('|', ':'), { instrument_token: k, last_price: k === 'MCX_FO|500' ? 5520 : 42, net_change: 2, oi: /PE\d/.test(k) ? 300 : 100, volume: 7, depth: { buy: [{ price: 41 }], sell: [{ price: 43 }] } }])) }); }
+  if (u.pathname === '/v3/market-quote/option-greek') { const keys = u.searchParams.get('instrument_key').split(','); asked.greeks.push(keys.length);
+    return send({ status: 'success', data: Object.fromEntries(keys.map(k => [k.replace('|', ':'), { instrument_token: k, iv: 0.31, delta: 0.4, theta: -2, gamma: 0.001, vega: 3, cp: 40 }])) }); }
   if (u.pathname === '/v2/option/contract') return send({ status: 'success', data: [{ expiry: day(soon(7)) }, { expiry: day(soon(14)) }] });
   if (u.pathname === '/v2/option/chain') {
     const data = []; for (let k = 25000; k <= 27000; k += 100) data.push({ strike_price: k, underlying_spot_price: 26010, call_options: { instrument_key: 'NSE_FO|C' + k, market_data: { ltp: Math.max(5, 26010 - k + 80), oi: 1000, close_price: 90, bid_price: 1, ask_price: 2 }, option_greeks: { iv: 14.2, delta: 0.5, theta: -9, gamma: 0.001, vega: 8 } }, put_options: { instrument_key: 'NSE_FO|P' + k, market_data: { ltp: Math.max(5, k - 26010 + 80), oi: 2000, close_price: 70 }, option_greeks: { iv: 15, delta: -0.5 } } });
@@ -112,6 +126,19 @@ for (const m of ['https']) { const x = require(m); for (const f of ['request', '
     const ch = await j('/api/optionchain?u=NIFTY&n=5');
     assert.ok(ch.spot === 26010 && ch.rows.length === 11 && ch.expiries.length === 2 && ch.rows[5].k === 26000, JSON.stringify([ch.error, ch.spot, ch.rows && ch.rows.length]));
     assert.ok(ch.rows[5].ce.delta === 0.5 && ch.rows[5].ce.iv === 14.2 && ch.rows[5].pe.oi === 2000 && Math.abs(ch.pcr - 2) < 1e-9);
+    assert.ok(ch.underlyings.includes('BANKEX') && ch.stocks.includes('RELIANCE') && ch.commodities.some(c => c.id === 'CRUDEOILM' && c.label === 'Crude oil mini'), 'every option underlying is offered: ' + JSON.stringify([ch.underlyings, ch.stocks, ch.commodities]));
+    const mc = await j('/api/optionchain?u=CRUDEOILM&n=5');
+    assert.ok(mc.commodity && mc.spot === 5520 && mc.lot === 10 && mc.rows.length === 11 && mc.totalStrikes === 121 && Math.abs(mc.pcr - 3) < 1e-9, JSON.stringify([mc.error, mc.spot, mc.rows && mc.rows.length, mc.totalStrikes, mc.pcr]));
+    const row = mc.rows[5]; assert.ok(row.k === 5500 && row.ce.ltp === 42 && row.ce.bid === 41 && row.ce.oi === 100 && Math.abs(row.ce.iv - 31) < 1e-9 && row.ce.delta === 0.4 && row.pe.prevClose === 40, JSON.stringify(row));
+    assert.ok(asked.quotes.every(n => n <= 200) && asked.greeks.every(n => n <= 50) && asked.greeks.reduce((a, b) => a + b, 0) <= 102, 'request limits respected: ' + JSON.stringify(asked));
+    const before = asked.quotes.length; await j('/api/optionchain?u=CRUDEOILM'); assert.strictEqual(asked.quotes.length, before, 'commodity chain cached between refreshes');
+    const found = async q => (await j('/api/universe/search?q=' + encodeURIComponent(q))).map(x => x.sym);
+    assert.ok((await found('onlybse')).includes('BSE_EQ|INE000000001'), 'BSE stock found'); assert.ok((await found('crudeoilm 5500 ce')).includes('MCX_FO|CE5500'), 'commodity option found'); assert.ok((await found('reliance 1000')).includes('NSE_FO|2'), 'stock option found');
+    assert.ok(!(await found('crudeoilm')).some(k => /\|(CE|PE)/.test(k)), 'one word does not list thousands of strikes');
+    const opt = await j('/api/candles?sym=' + encodeURIComponent('BSE_FO|9') + '&tf=15m'); assert.ok(opt.candles && opt.candles.length && /BANKEX 60000 CE/.test(opt.name), JSON.stringify([opt.error, opt.name]));
+    const first = cd.candles[0].t, old = await j('/api/candles?sym=' + encodeURIComponent('MCX_FO|100') + '&tf=15m&before=' + (first - 40 * 86400));
+    assert.ok(old.candles.length > 0 && old.candles.every(c => c.t < first - 40 * 86400) && old.done === false, 'older page: ' + JSON.stringify([old.error, old.done, old.candles && old.candles.length]));
+    assert.strictEqual((await fetch(B + '/api/candles?sym=RELIANCE.NS&tf=15m&before=abc')).status, 400);
     assert.ok(!log.includes(TOKEN), 'token never logged');
     console.log('upstox stream checks passed');
     if (process.env.KEEP_MS) { price['NSE_EQ|INE002A01018'] = 960; await sleep(+process.env.KEEP_MS); }   // for looking at the screens by hand

@@ -48,7 +48,7 @@ function renderTabs(){
   document.title='PaperBot · '+((TABS.filter(function(x){return x[0]===ui.tab})[0]||[0,''])[1]);
 }
 function goTab(id){ui.tab=id;renderTabs();render();window.scrollTo(0,0)}
-function goSlot(ns){ui.slot=ns;try{localStorage.setItem('paperbot4:slot',ns)}catch(e){}LAB.acct=ns;LAB.asub=LAB.asub||'overview';goTab('acct')}   /* a segment opens its account page (the old 'Segment detail' page is no longer in the flow) */
+function goSlot(ns){if(ns!==ui.slot)switchSlot(ns);LAB.acct=ns;LAB.asub=LAB.asub||'overview';goTab('acct')}   /* a segment opens its account page (the old 'Segment detail' page is no longer in the flow) */
 window.addEventListener('hashchange',function(){var h=hashTab();if(h==='bot'&&ui.tab==='bot'&&window.botPgPaint){botPgPaint(true);return}if(h&&h!==ui.tab&&TABS.some(function(t){return t[0]===h}))goTab(h)});
 
 /* ---------- Today tab ---------- */

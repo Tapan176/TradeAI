@@ -184,7 +184,17 @@ function api(path){
   return fetch(qs(path),{method:'POST',headers:{'x-admin-token':token}}).then(function(r){if(r.status===401){token=null;try{sessionStorage.removeItem('pbtoken')}catch(e){}alert('Wrong token')}return r.json()}).then(function(){return poll()});
 }
 var es=null;
-function poll(){var slot=ui.slot;return fetch(qs('/api/state'),{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){if(slot!==ui.slot)return;if(j.error){$('#status').textContent=j.error+(j.note?' · '+j.note:'');return}snap=j;ui.paused=!!(j.server&&j.server.paused)}).catch(function(){})}
+function poll(){var slot=ui.slot;return fetch(qs('/api/state'),{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){if(slot!==ui.slot)return;if(j.error){ui.loadErr=j.error+(j.note?' · '+j.note:'');$('#status').textContent=ui.loadErr;return}ui.loadErr='';snap=j;ui.paused=!!(j.server&&j.server.paused)}).catch(function(){})}
+/* the one way to change segment: show its last view at once if it is recent, never another segment's data, then refresh it */
+var SNAPS={};
+function switchSlot(ns){
+  if(ns===ui.slot&&snap)return;
+  if(snap&&ui.slot)SNAPS[ui.slot]={s:snap,at:Date.now()};
+  ui.slot=ns;ui.loadErr='';try{localStorage.setItem('paperbot4:slot',ns)}catch(e){}
+  var c=SNAPS[ns];snap=c&&Date.now()-c.at<120000?c.s:null;
+  if(!snap)$('#status').textContent='loading '+ns+'…';
+  ctrlSig='';render();poll().then(function(){render()});openStream();
+}
 function openStream(){
   try{if(es)es.close();var slot=ui.slot;es=new EventSource(qs('/api/events'));es.onmessage=function(e){try{var j=JSON.parse(e.data);if(j.error||slot!==ui.slot)return;snap=j;ui.paused=!!(snap.server&&snap.server.paused)}catch(x){}};es.onerror=function(){}}catch(e){}
 }
@@ -646,7 +656,10 @@ var ctrlSig='';
 function render(){
   var solo=SERVER&&['home','bt','bots','funds','lab','charts','bot','acct','activity','chain'].indexOf(ui.tab)>=0;
   if(ui.hover)return;
-  if(!snap&&!solo){var vw0=$('#view');if(vw0){var nm={nse:'India live',fno:'F&O',instocks:'India stocks',gstocks:'Global stocks',macro:'Commodities & FX',india:'India ETFs',crypto:'Crypto'},st0=($('#status')||{}).textContent||'',lh='<div id="ldg" class="card"><h2>'+(nm[ui.slot]||ui.slot||'Segment')+'</h2><div class="sub" style="margin-bottom:10px">Loading this segment… '+esc(st0)+'</div><div class="sub" style="margin-bottom:6px">This page shows one segment at a time. Pick another:</div><span class="seg" style="flex-wrap:wrap">'+Object.keys(nm).map(function(k){return '<button data-slot="'+k+'" class="'+(ui.slot===k?'on':'')+'">'+nm[k]+'</button>'}).join('')+'</span></div>';if(vw0.__ldg!==lh){vw0.__ldg=lh;vw0.innerHTML=lh;LASTVIEW=null;LASTFIRST=null}}return}   /* never leave the previous tab\'s page on screen while this one loads; always offer a way out */   /* never leave the previous tab\'s page on screen while this one loads */
+  /* while a segment loads: blank placeholders shaped like the page, with the segment picker staying above them. Never the previous page. */
+  if(!snap&&!solo){var vw0=$('#view');if(vw0){var lh='<div id="ldg" aria-busy="true" aria-label="Loading"><div class="card"><div class="skel" style="height:96px"></div></div><div class="card" style="margin-top:10px"><div class="skel" style="height:260px"></div></div></div>';
+    if(ui.loadErr){var nm={nse:'India live',fno:'F&O',instocks:'India stocks',gstocks:'Global stocks',macro:'Commodities & FX',india:'India ETFs',crypto:'Crypto'};lh='<div id="ldg" class="card"><div class="warnbox">This segment did not load: '+esc(ui.loadErr)+'</div>'+($('#slotsel')?'':'<span class="seg" style="flex-wrap:wrap">'+Object.keys(nm).map(function(k){return '<button data-slot="'+k+'" class="'+(ui.slot===k?'on':'')+'">'+nm[k]+'</button>'}).join('')+'</span>')+'</div>'}
+    if(vw0.__ldg!==lh||!$('#ldg')){vw0.__ldg=lh;vw0.innerHTML=lh;LASTVIEW=null;LASTFIRST=null}}return}
   var ae=document.activeElement;if(ae&&/INPUT|SELECT/.test(ae.tagName)&&$('#view').contains(ae))return;
   if(snap){var sg2=[ui.paused,ui.speed,ui.nextAdaptive,ui.armReset,ui.mode,ui.slot,SERVER&&snap&&snap.server?snap.server.slots.length:0].join();if(sg2!==ctrlSig){ctrlSig=sg2;renderCtrl()}
   renderHeader()}
@@ -697,7 +710,7 @@ document.addEventListener('click',function(e){
   if((b=t.closest('[data-sym]'))){ui.sym=b.getAttribute('data-sym');render();return}
   if((b=t.closest('[data-f]'))){ui.filter=b.getAttribute('data-f');render();return}
   if((b=t.closest('[data-mode]'))){var nm=b.getAttribute('data-mode');if(nm!==ui.mode){ui.mode=nm;bot=bots[nm];snap=bot.snapshot();ui.ended=!!bot.state.ended;saveLocal();render()}return}
-  if((b=t.closest('[data-slot]'))){var ns=b.getAttribute('data-slot');if(ns!==ui.slot){ui.slot=ns;try{localStorage.setItem('paperbot4:slot',ns)}catch(e){}snap=null;$('#status').textContent='loading '+ns+'…';poll().then(function(){openStream()})}return}
+  if((b=t.closest('[data-slot]'))){var ns=b.getAttribute('data-slot');if(ns!==ui.slot)switchSlot(ns);return}
   if((b=t.closest('[data-sp]'))){ui.speed=+b.getAttribute('data-sp');renderCtrl();saveLocal();return}
   if(t.closest('#eqtog')){ui.eqTable=!ui.eqTable;render();return}
   if(t.closest('#theme')){var d=document.documentElement,cur=d.getAttribute('data-theme')||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');d.setAttribute('data-theme',cur==='dark'?'light':'dark');render();return}

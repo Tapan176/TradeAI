@@ -9,12 +9,15 @@ async function jget(url, ms) {
 }
 const base = sym => String(sym).replace(/-USD[T]?$/, '');
 const TFS = {
+  '1m': { cb: 60, kr: 1, okx: '1m', by: '1', bn: '1m', ku: '1min' },
   '5m': { cb: 300, kr: 5, okx: '5m', by: '5', bn: '5m', ku: '5min' },
   '15m': { cb: 900, kr: 15, okx: '15m', by: '15', bn: '15m', ku: '15min' },
   '1h': { cb: 3600, kr: 60, okx: '1H', by: '60', bn: '1h', ku: '1hour' },
   '1d': { cb: 86400, kr: 1440, okx: '1D', by: 'D', bn: '1d', ku: '1day' }
 };
 const num = x => +x;
+/* no interval means 15m; an unknown one is an error, never quietly another interval */
+function interval(tf) { if (!tf) return '15m'; if (!TFS[tf]) throw new Error('unsupported crypto interval ' + tf); return tf; }
 const SRC = {
   coinbase: async (sym, tf) => (await jget('https://api.exchange.coinbase.com/products/' + sym + '/candles?granularity=' + TFS[tf].cb)).slice().reverse().map(r => ({ t: r[0], o: r[3], h: r[2], l: r[1], c: r[4], v: r[5] })),
   kraken: async (sym, tf) => {
@@ -38,13 +41,13 @@ async function from(src, sym, tf) {
   catch (e) { note(src, false, e.message); throw e; }
 }
 async function candles(sym, tf) {
-  tf = TFS[tf] ? tf : '15m';
+  tf = interval(tf);
   const order = sticky[sym] ? [sticky[sym]].concat(ORDER.filter(s => s !== sticky[sym])) : ORDER, errs = [];
   for (const s of order) { try { const cs = await from(s, sym, tf); sticky[sym] = s; return { candles: cs, src: s }; } catch (e) { errs.push(s + ': ' + e.message); } }
   throw new Error('all crypto feeds failed for ' + sym + ' (' + errs.join('; ') + ')');
 }
 /* one exchange only (for the main crypto slot, which keeps a single consistent feed) */
-async function fromSource(src, sym, tf) { if (!SRC[src]) throw new Error('unknown crypto source ' + src); return from(src, sym, tf || '15m'); }
+async function fromSource(src, sym, tf) { if (!SRC[src]) throw new Error('unknown crypto source ' + src); return from(src, sym, interval(tf)); }
 /* diagnostics: hit every source once for BTC so /api/feeds shows which exchanges Render's IP can actually reach */
 async function probe(sym) {
   const out = {}; await Promise.all(Object.keys(SRC).map(async s => { const t0 = Date.now(); try { const cs = await from(s, sym || 'BTC-USD', '15m'); out[s] = { ok: true, ms: Date.now() - t0, bars: cs.length, last: cs[cs.length - 1].c }; } catch (e) { out[s] = { ok: false, err: e.message.slice(0, 100) }; } })); return out;
@@ -71,7 +74,7 @@ async function ticks(syms) { const out = {}; await Promise.all(syms.map(async s 
 /* long history for research/backtests: Coinbase only (public, 300 bars per call, paged backwards). Returns ascending, de-duplicated candles. */
 const sleepMs = ms => new Promise(r => setTimeout(r, ms));
 async function history(sym, tf, days, opts) {
-  tf = TFS[tf] ? tf : '15m'; const g = TFS[tf].cb, per = 300 * g, end0 = Math.floor(Date.now() / 1000), start0 = end0 - Math.round(days * 86400), seen = new Map(), gap = (opts && opts.gapMs) || 260;
+  tf = interval(tf); const g = TFS[tf].cb, per = 300 * g, end0 = Math.floor(Date.now() / 1000), start0 = end0 - Math.round(days * 86400), seen = new Map(), gap = (opts && opts.gapMs) || 260;
   let calls = 0, fails = 0;
   for (let e = end0; e > start0; e -= per) {
     const s = Math.max(start0, e - per), url = 'https://api.exchange.coinbase.com/products/' + sym + '/candles?granularity=' + g + '&start=' + new Date(s * 1000).toISOString() + '&end=' + new Date(e * 1000).toISOString();
@@ -84,4 +87,10 @@ async function history(sym, tf, days, opts) {
   return out;
 }
 const status = () => ({ order: ORDER, sticky, health });
-module.exports = { candles, fromSource, ticks, probe, status, history, sources: Object.keys(SRC) };
+/* one page of Coinbase candles older than `before` (unix seconds), for scrolling a chart back */
+async function older(sym, tf, before) {
+  tf = interval(tf); const g = TFS[tf].cb, end = before - g, start = end - 299 * g;
+  const rows = await jget('https://api.exchange.coinbase.com/products/' + encodeURIComponent(sym) + '/candles?granularity=' + g + '&start=' + new Date(start * 1000).toISOString() + '&end=' + new Date(end * 1000).toISOString(), 12000);
+  return rows.slice().reverse().map(r => ({ t: r[0], o: r[3], h: r[2], l: r[1], c: r[4], v: r[5] })).filter(b => b.t < before);
+}
+module.exports = { older, candles, fromSource, ticks, probe, status, history, sources: Object.keys(SRC) };

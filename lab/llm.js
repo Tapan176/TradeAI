@@ -1,19 +1,20 @@
 'use strict';
-/* LLM client: any OpenAI-compatible endpoint (OpenRouter by default; an OmniRoute / LiteLLM / local gateway via LLM_BASE_URL).
- * ENV: LLM_API_KEY (or OPENROUTER_API_KEY) · LLM_BASE_URL (default https://openrouter.ai/api/v1) · LLM_MODELS (comma list, tried in order; default = current free reasoning models)
- *      LLM_FALLBACK (optional paid model id, e.g. openai/gpt-oss-120b, appended to the chain) · LLM_DAILY_CAP (calls/day; auto = 45 on an OpenRouter free account, 900 otherwise)
+/* LLM client: any OpenAI-compatible endpoint. NVIDIA has its own settings, kept apart from the general LLM ones; when NVIDIA_API_KEY is set it is used.
+ * NVIDIA: NVIDIA_API_KEY ("nvapi-...") · NVIDIA_BASE_URL (default https://integrate.api.nvidia.com/v1) · NVIDIA_MODELS (comma list, tried in order)
+ * Others: LLM_API_KEY (or OPENROUTER_API_KEY) · LLM_BASE_URL (default https://openrouter.ai/api/v1; an OmniRoute / LiteLLM / local gateway) · LLM_MODELS · LLM_FALLBACK (optional paid model id appended to the chain)
+ * Either: LLM_DAILY_CAP (calls/day; auto = 45 on an OpenRouter free account, 900 otherwise) · LLM_RPM · LLM_TIMEOUT_MS · LLM_PAUSED
  * Guarantees: serialised calls (<= LLM_RPM per minute, default 18), JSON validated by the caller's validator, budget split per bot, nothing throws — failures return {ok:false}. */
 const E = process.env;
-const KEY = E.LLM_API_KEY || E.OPENROUTER_API_KEY || '';
-/* An NVIDIA key only works at NVIDIA: if the base URL is unset or still OpenRouter, use NIM, so adding the key is enough. */
-const NIM_URL = 'https://integrate.api.nvidia.com/v1', NVKEY = /^nvapi-/.test(KEY);
-const BASE = (NVKEY && (!E.LLM_BASE_URL || /openrouter\.ai/.test(E.LLM_BASE_URL)) ? NIM_URL : E.LLM_BASE_URL || 'https://openrouter.ai/api/v1').replace(/\/+$/, '');
-const IS_OR = /openrouter\.ai/.test(BASE), IS_NIM = NVKEY || /integrate\.api\.nvidia\.com/.test(BASE);
+const NVKEY = (E.NVIDIA_API_KEY || '').trim(), IS_NIM = !!NVKEY;
+const KEY = NVKEY || E.LLM_API_KEY || E.OPENROUTER_API_KEY || '';
+const NIM_URL = 'https://integrate.api.nvidia.com/v1';
+const BASE = ((IS_NIM ? E.NVIDIA_BASE_URL || NIM_URL : E.LLM_BASE_URL || 'https://openrouter.ai/api/v1')).replace(/\/+$/, '');
+const IS_OR = !IS_NIM && /openrouter\.ai/.test(BASE);
 const OR_MODELS = 'nvidia/nemotron-3-ultra-550b-a55b:free,nvidia/nemotron-3.5-lightning:free,nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free,openrouter/free';
 const NIM_MODELS = 'nvidia/nemotron-3-ultra-550b-a55b,z-ai/glm-5.3-flash,nvidia/nemotron-3.5-lightning-30b-a3b';
-let WANT = (E.LLM_MODELS || (IS_NIM ? NIM_MODELS : OR_MODELS)).split(',').map(s => s.trim()).filter(Boolean).concat(E.LLM_FALLBACK ? [E.LLM_FALLBACK.trim()] : []);
-if (IS_NIM) { WANT = WANT.filter(m => !/:free$|^openrouter\//.test(m)); if (!WANT.length) WANT = NIM_MODELS.split(','); }   // OpenRouter-only model names do not exist at NVIDIA
-const MODELS = WANT;
+const list = s => String(s).split(',').map(x => x.trim()).filter(Boolean);
+const MODELS = IS_NIM ? list(E.NVIDIA_MODELS || NIM_MODELS) : list(E.LLM_MODELS || OR_MODELS).concat(E.LLM_FALLBACK ? [E.LLM_FALLBACK.trim()] : []);
+if (!MODELS.length) MODELS.push(...list(IS_NIM ? NIM_MODELS : OR_MODELS));
 const RPM = +E.LLM_RPM || (IS_NIM ? 30 : 18), TIMEOUT = +E.LLM_TIMEOUT_MS || (IS_NIM ? 90000 : 60000);
 let jsonMode = true;   // switched off for this process if the provider rejects response_format
 const SHARE = { B: 0.50, C: 0.28, C0: 0.10, D: 0.07, R: 0.05 };   // daily budget split: B llm-only, C hybrid(memory), C0 hybrid control, D telegram parser, R reflection
@@ -22,7 +23,21 @@ const st = { day: '', calls: 0, ok: 0, fail: 0, by: {}, models: {}, last: null, 
 function today() { return new Date().toISOString().slice(0, 10); }
 function roll() { if (st.day !== today()) { st.day = today(); st.calls = 0; st.ok = 0; st.fail = 0; st.by = {}; st.tokens = 0; } }
 const configured = () => !!KEY;
+/* A model name NVIDIA does not offer (a typo, or a model it has retired) would make calls fail: keep only the names it lists. */
+let modelsChecked = false;
+async function checkModels() {
+  if (modelsChecked || !IS_NIM || !KEY) return;
+  const c = new AbortController(), t = setTimeout(() => c.abort(), 15000);
+  try {
+    const r = await fetch(BASE + '/models', { headers: { Authorization: 'Bearer ' + KEY }, signal: c.signal }); if (!r.ok) return;
+    const listed = new Set(((await r.json()).data || []).map(m => m.id)); if (!listed.size) return;
+    let keep = MODELS.filter(m => listed.has(m)); const dropped = MODELS.filter(m => !listed.has(m));
+    if (!keep.length) keep = NIM_MODELS.split(',').filter(m => listed.has(m));
+    if (keep.length) { MODELS.splice(0, MODELS.length, ...keep); modelsChecked = true; if (dropped.length) console.log('llm: not offered by NVIDIA, skipped:', dropped.join(', '), '· using', keep.join(', ')); }
+  } catch (e) { /* unreachable: try again at the next call */ } finally { clearTimeout(t); }
+}
 async function discoverCap() {   // OpenRouter: free accounts (< $10 credit) get 50 free-model requests/day, funded accounts 1000
+  await checkModels();
   if (st.cap || !KEY || !IS_OR) { if (!st.cap) st.cap = 900; return; }
   try {
     const r = await fetch(BASE + '/key', { headers: { Authorization: 'Bearer ' + KEY } }); const j = await r.json(), d = j.data || {};
@@ -43,6 +58,7 @@ async function run(bot, messages, opt) {
   if (st.paused) return { ok: false, error: 'LLM paused' };
   const gap = 60000 / RPM - (Date.now() - st.lastCallAt); if (gap > 0) await new Promise(r => setTimeout(r, gap));
   st.lastCallAt = Date.now(); st.calls++; st.by[bot] = (st.by[bot] || 0) + 1;
+  await checkModels();
   const mk = (maxTok, model) => { const b = { messages, temperature: opt.temperature == null ? 0.1 : opt.temperature, max_tokens: IS_NIM ? Math.max(1200, maxTok) : maxTok }; if (jsonMode) b.response_format = { type: 'json_object' }; if (IS_OR) { b.models = MODELS.slice(0, 3); b.model = model || MODELS[0]; if (E.LLM_REASONING !== 'off') b.reasoning = { effort: E.LLM_REASONING || 'low' }; } else b.model = model || MODELS[0]; return b; };
   const c = new AbortController(), to = setTimeout(() => c.abort(), TIMEOUT);
   try {

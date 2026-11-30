@@ -8,7 +8,7 @@ function hsRestore(root,saved){saved.forEach(function(x){var n=root;for(var i=0;
 function setHTML(el,h){var x=el.scrollLeft,s=hsSave(el);el.innerHTML=h;if(s.length)hsRestore(el,s);if(x)el.scrollLeft=x}
 document.addEventListener('scroll',function(){if(typeof SCROLLAT!=='undefined')SCROLLAT=Date.now()},{capture:true,passive:true});   /* element scrolls (tables, chip strips) do not bubble to window: capture them so redraws wait */
 /* hash routing: #bot/C opens the AI Lab bot page of bot C; every other tab is its plain id */
-function hashTab(){var p=location.hash.slice(1).split('/');if(p[0]==='bot'&&p[1]&&/^[A-Za-z0-9]{1,4}$/.test(p[1])){LAB.bot=p[1];try{localStorage.setItem('paperbot4:labbot',p[1])}catch(e){}}if(p[0]==='acct'&&p[1]&&/^[a-z0-9_]{1,20}$/.test(p[1]))LAB.acct=p[1];return p[0]}
+function hashTab(){var p=location.hash.slice(1).split('/');if(p[0]==='bot'&&p[1]&&/^[A-Za-z0-9]{1,4}$/.test(p[1])){LAB.bot=p[1];try{localStorage.setItem('paperbot4:labbot',p[1])}catch(e){}}if(p[0]==='acct'&&p[1]&&/^[a-z0-9_]{1,20}$/.test(p[1]))LAB.acct=p[1];if(SERVER&&p[0]==='trades')return 'activity';if(SERVER&&p[0]==='overview')return 'bots';return p[0]}
 function tabHash(){return ui.tab==='bot'&&LAB.bot?'bot/'+LAB.bot:ui.tab==='acct'&&LAB.acct?'acct/'+LAB.acct:ui.tab}
 function lpct(x,d){return x==null?'–':(x*100).toFixed(d==null?1:d)+'%'}
 function lsgn(x,d){return x==null?'–':(x>0?'+':'')+x.toFixed(d==null?2:d)}
@@ -35,7 +35,7 @@ function labStatus(d){
   h+=chip(null,'queue '+d.queue+' · up '+d.uptimeMin+'m');
   var warn='';
   if(L.configured)warn+='<div class="'+(L.paused?'warnbox':'')+'" style="margin:6px 0;display:flex;gap:10px;align-items:center;justify-content:space-between"><span class="sub" style="flex:1">'+(L.paused?'<b>LLM bots paused.</b> B, C, C0, lesson-writing and Telegram parsing use no credits; open trades still exit on their stop or target. Bots A and Q keep trading.':'LLM bots running (B, C, C0, lessons, Telegram parser).')+(L.forced?' <b>Forced by LLM_PAUSED on the server.</b>':'')+((L.savedCalls||L.prescreened)?' '+(L.savedCalls||0)+' calls avoided'+(L.prescreened?' ('+L.prescreened+' flat charts pre-screened)':'')+'.':'')+'</span><button data-llm="'+(L.paused?'resume':'pause')+'" style="min-height:34px">'+(L.paused?'Resume LLM bots':'Pause LLM bots')+'</button></div>';
-  if(!L.configured)warn+='<div class="warnbox"><b>LLM key missing.</b> Set <code>LLM_API_KEY</code> (an NVIDIA NIM "nvapi-" key or an OpenRouter key) in Render → Environment. Until then only the rule bot (A) trades; B, C, C0 sit idle. Nothing else is needed.</div>';
+  if(!L.configured)warn+='<div class="warnbox"><b>LLM key missing.</b> Set <code>NVIDIA_API_KEY</code> (NVIDIA) or <code>LLM_API_KEY</code> (OpenRouter or another service) in Render → Environment. Until then only the rule bot (A) trades; B, C, C0 sit idle. Nothing else is needed.</div>';
   if(L.lastError&&L.configured)warn+='<div class="warnbox">Last LLM error: '+esc(L.lastError.msg)+' · '+ago(L.lastError.at)+'</div>';
   if(V.lastError)warn+='<div class="warnbox">Vault error: '+esc(V.lastError)+'</div>';
   if(!V.configured)warn+='<div class="sub" style="margin:4px 0">Vault off: set <code>VAULT_REPO</code> + <code>VAULT_TOKEN</code> to keep permanent notes and survive restarts.</div>';
@@ -99,7 +99,7 @@ function labEquity(d){
 /* ---------- Charts tab ---------- */
 function chLoad(force){
   var C=LAB.ch;if(C.busy)return;C.busy=true;var want=C.sym+'|'+C.tf;
-  fetch('/api/candles?sym='+encodeURIComponent(C.sym)+'&tf='+C.tf,{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){C.busy=false;if(want!==C.sym+'|'+C.tf){chLoad(true);return}if(j.error){C.err=j.error;C.data=null}else{C.err=null;C.data=j;C.at=Date.now();if(typeof chApplyLive==='function')chApplyLive()}if(ui.tab==='charts'){chPaint(force);try{chStrip(true)}catch(e){}}}).catch(function(e){C.busy=false;C.err=String(e);if(ui.tab==='charts')chPaint(false)});
+  fetch('/api/candles?sym='+encodeURIComponent(C.sym)+'&tf='+C.tf,{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){C.busy=false;if(want!==C.sym+'|'+C.tf){chLoad(true);return}if(j.error){C.err=j.error;C.data=null}else{if(C.older&&C.older.view===want&&C.data&&C.data.candles&&j.candles.length){var f0=j.candles[0].t;j.candles=C.data.candles.filter(function(c){return c.t<f0}).concat(j.candles)}C.err=null;C.data=j;C.at=Date.now();C.skew=j.now?j.now-Date.now():0;if(typeof chApplyLive==='function')chApplyLive()}if(ui.tab==='charts'){chPaint(force);try{chStrip(true)}catch(e){}}}).catch(function(e){C.busy=false;C.err=String(e);if(ui.tab==='charts')chPaint(false)});
 }
 function chPx(){
   if(Date.now()-LAB.pxAt<15000)return;LAB.pxAt=Date.now();
@@ -154,7 +154,7 @@ function chScaffold(){
    '<div class="chbar"><span class="seg">'+['1m','5m','15m','1h','1d'].map(function(t){return '<button data-chtf="'+t+'" class="'+(C.tf===t?'on':'')+'">'+t+'</button>'}).join('')+'</span><select id="chtype" aria-label="Chart type">'+CHTYPE.map(function(x){return '<option value="'+x[0]+'"'+(C.type===x[0]?' selected':'')+'>'+x[1]+'</option>'}).join('')+'</select><button id="chindbtn" aria-expanded="'+C.panel+'" class="'+(C.panel?'on':'')+'" aria-label="Indicators" title="Indicators">ƒx</button><button id="chfull" aria-label="Full screen" title="Full screen">⛶</button></div>'+
    '<div class="chpanel'+(C.panel?' on':'')+'" id="chpanel">'+CHIND.map(function(x){return '<button data-chind="'+x[0]+'" aria-pressed="'+C.ind[x[0]]+'" class="'+(C.ind[x[0]]?'on':'')+'">'+x[1]+'</button>'}).join('')+'</div>'+
    '<div class="chleg" id="chleg"></div><div class="lwc" id="chhost"></div>'+
-   '<div class="sub chhide" style="margin-top:6px">Dashed lines: <b style="color:#d03b3b">stop</b> / <b style="color:#0ca30c">target</b> / entry of open bot trades. ▲▼ entries, ● exits (letter = bot). Times are IST. Free feeds can lag a few minutes.</div></div>';
+   '<div class="sub chhide" style="margin-top:6px">Dashed lines: <b style="color:#d03b3b">stop</b> / <b style="color:#0ca30c">target</b> / entry of open bot trades. ▲▼ entries, ● exits (letter = bot). Times are IST. Scroll left for older candles. Search finds stocks, futures, options (type e.g. NIFTY 26000 CE), commodities and crypto.</div></div>';
   chStrip();
 }
 function chDrop(){if(chObj){try{chObj.chart.remove()}catch(e){}chObj=null}}
@@ -176,13 +176,14 @@ function chCreate(host){
   if(I.rsi){pane++;o.s.rsi=line(CHCOL.sma,1,pane);o.s.rsi.applyOptions({lastValueVisible:true,autoscaleInfoProvider:function(orig){var r=orig(),p=r&&r.priceRange;return {priceRange:{minValue:Math.min(25,p?p.minValue:25),maxValue:Math.max(75,p?p.maxValue:75)}}}});[30,70].forEach(function(v){o.s.rsi.createPriceLine({price:v,color:cssv('--mut'),lineWidth:1,lineStyle:2,axisLabelVisible:false,title:''})})}
   if(I.macd){pane++;o.s.mh=chart.addSeries(LW.HistogramSeries,{lastValueVisible:false,priceLineVisible:false},pane);o.s.ml=line(CHCOL.e20,1,pane);o.s.ms=line(CHCOL.e50,1,pane)}
   var panes=chart.panes();if(panes.length>1){panes[0].setStretchFactor(panes.length>2?2.6:3);for(var i=1;i<panes.length;i++)panes[i].setStretchFactor(1)}
+  chart.timeScale().subscribeVisibleLogicalRangeChange(function(r){if(chObj===o&&r&&r.from<15)chOlder()});
   chart.subscribeCrosshairMove(function(p){if(chObj===o)chLegend(p&&p.time!=null?o.byTime[p.time]:null)});
   return o;
 }
 /* put the current candles and indicators on the existing series (used by refreshes and by live ticks: keeps zoom and scroll) */
 function chDraw(){
   var C=LAB.ch,o=chObj;if(!o||!C.data)return;
-  var sh=19800,step={'1m':60,'5m':300,'15m':900,'1h':3600,'1d':86400}[C.tf],raw=C.data.candles,T=raw.map(function(c){return c.t+sh}),cl=raw.map(function(c){return c.c});
+  var sh=19800,raw=C.data.candles,T=raw.map(function(c){return c.t+sh}),cl=raw.map(function(c){return c.c});
   var shown=C.type==='heikin'?indHeikin(raw):raw;
   o.cd.setData(shown.map(function(c,i){return C.type==='line'||C.type==='area'?{time:T[i],value:c.c}:{time:T[i],open:c.o,high:c.h,low:c.l,close:c.c}}));
   var pts=function(a){return a.map(function(v,i){return v==null?{time:T[i]}:{time:T[i],value:v}})},V={};
@@ -196,7 +197,7 @@ function chDraw(){
   o.rows=raw;o.V=V;o.byTime={};T.forEach(function(t,i){o.byTime[t]=i});
   o.lines.forEach(function(l){try{o.cd.removePriceLine(l)}catch(e){}});o.lines=[];
   if(C.ind.mk)(C.data.lines||[]).forEach(function(l){o.lines.push(o.cd.createPriceLine({price:l.px,color:l.kind==='stop'?CHCOL.dn:l.kind==='target'?CHCOL.up:'#82827c',lineWidth:1,lineStyle:2,axisLabelVisible:false,title:''}))});
-  var ms=[];if(C.ind.mk){var first=T.length?T[0]:0;(C.data.markers||[]).forEach(function(m){var t=Math.floor((m.t+sh)/step)*step;if(t<first)return;ms.push(m.kind==='in'?{time:t,position:m.side==='LONG'?'belowBar':'aboveBar',color:BOTCOL[m.bot]||'#888',shape:m.side==='LONG'?'arrowUp':'arrowDown',text:m.bot}:{time:t,position:'inBar',color:BOTCOL[m.bot]||'#888',shape:'circle',text:m.bot+(m.r!=null?' '+(m.r>0?'+':'')+m.r.toFixed(1)+'R':'')})})}
+  var ms=[];if(C.ind.mk){var first=T.length?T[0]:0;(C.data.markers||[]).forEach(function(m){var x=m.t+sh;if(x<first)return;var lo=0,hi=T.length-1;while(lo<hi){var mid=(lo+hi+1)>>1;if(T[mid]<=x)lo=mid;else hi=mid-1}var t=T[lo];ms.push(m.kind==='in'?{time:t,position:m.side==='LONG'?'belowBar':'aboveBar',color:BOTCOL[m.bot]||'#888',shape:m.side==='LONG'?'arrowUp':'arrowDown',text:m.bot}:{time:t,position:'inBar',color:BOTCOL[m.bot]||'#888',shape:'circle',text:m.bot+(m.r!=null?' '+(m.r>0?'+':'')+m.r.toFixed(1)+'R':'')})})}
   ms.sort(function(a,b){return a.time-b.time});
   try{if(!o.mk)o.mk=LW.createSeriesMarkers(o.cd,ms);else o.mk.setMarkers(ms)}catch(e){}
   chLegend(null);
@@ -213,6 +214,18 @@ function chLegend(idx){
    item('EMA20','e20',CHCOL.e20)+item('EMA50','e50',CHCOL.e50)+item('SMA200','sma',CHCOL.sma)+item('BB high','bbu',CHCOL.bb)+item('BB low','bbl',CHCOL.bb)+item('VWAP','vwap',CHCOL.vwap)+item('RSI14','rsi',CHCOL.sma)+item('MACD','ml',CHCOL.e20)+item('Signal','ms',CHCOL.e50)+
    (o.s.sma&&V.sma[V.sma.length-1]==null?'<span>(SMA 200 needs 200 candles)</span> ':'')+(C.ind.vwap&&C.tf==='1d'?'<span>(VWAP is intraday only)</span> ':'')+(C.type==='heikin'?'<span>Heikin-Ashi candles are averaged</span>':'');
   if(el.__h!==h){el.__h=h;el.innerHTML=h}
+}
+/* scrolled to the left edge: fetch the page before the first candle and keep the view where it is */
+function chOlder(){
+  var C=LAB.ch;if(!C.data||!C.data.candles||!C.data.candles.length||C.olderBusy||C.data.candles.length>=20000)return;var view=C.sym+'|'+C.tf;
+  var o=C.older&&C.older.view===view?C.older:(C.older={view:view,done:false,wait:0});if(o.done||Date.now()<o.wait)return;
+  C.olderBusy=true;o.wait=Date.now()+1500;
+  fetch('/api/candles?sym='+encodeURIComponent(C.sym)+'&tf='+C.tf+'&before='+C.data.candles[0].t,{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
+    C.olderBusy=false;if(C.older!==o||C.sym+'|'+C.tf!==view||!C.data)return;if(j.error){o.wait=Date.now()+20000;return}
+    var first=C.data.candles[0].t,add=(j.candles||[]).filter(function(c){return c.t<first});o.done=!!j.done||!add.length;if(!add.length)return;
+    C.data.candles=add.concat(C.data.candles);
+    if(ui.tab==='charts'&&chObj&&chObj.view===view){var ts=chObj.chart.timeScale(),r=ts.getVisibleLogicalRange();chDraw();if(r)ts.setVisibleLogicalRange({from:r.from+add.length,to:r.to+add.length})}
+  }).catch(function(){C.olderBusy=false;o.wait=Date.now()+20000});
 }
 function chPaint(force){
   var C=LAB.ch,host=$('#chhost');if(!host)return;if(!LW){host.innerHTML='<div class="sub">Chart library not loaded.</div>';return}
@@ -284,6 +297,6 @@ document.addEventListener('input',function(e){
   if(q.length<1){if(r)r.innerHTML='';return}
   CHS.t=setTimeout(function(){fetch('/api/universe/search?q='+encodeURIComponent(q),{cache:'no-store'}).then(function(x){return x.json()}).then(function(j){
     if(CHS.q!==q)return;var r=$('#chres');if(!r)return;
-    r.innerHTML=(j&&j.length)?j.map(function(x){return '<button class="chip" data-chpick="'+esc(x.sym)+'" title="'+esc(x.group||'')+'">'+esc(x.name)+' <span class="mut">'+esc(x.sym)+'</span></button>'}).join(''):'<span class="sub">No match. Try the ticker (e.g. TATAMOTORS.NS, AAPL, PEPE-USD).</span>'
+    r.innerHTML=(j&&j.length)?j.map(function(x){return '<button class="chip" data-chpick="'+esc(x.sym)+'" title="'+esc(x.group||'')+'">'+esc(x.name)+' <span class="mut">'+esc(x.sym.indexOf('|')<0?x.sym:String(x.group||'').split(' · ')[0])+'</span></button>'}).join(''):'<span class="sub">No match. Try the ticker (e.g. TATAMOTORS.NS, AAPL, PEPE-USD).</span>'
   }).catch(function(){})},320);
 });
