@@ -28,6 +28,24 @@ function get(path, ms) {
   const p = chainQ.then(run, run); chainQ = p.catch(() => {}); return p;
 }
 
+/* one read-only diagnostic GET through the same paced queue. Never throws and never returns headers: { status, ok, ms, j, error } */
+function probe(path, ms) {
+  const run = async () => {
+    const w = S.last + S.gap - Date.now(); if (w > 0) await sleep(w); S.last = Date.now(); S.calls++;
+    const t0 = Date.now(), c = new AbortController(), t = setTimeout(() => c.abort(), ms || 15000);
+    const clean = s => (TOKEN ? String(s || '').split(TOKEN).join('***') : String(s || '')).replace(/Bearer\s+\S+/gi, 'Bearer ***').slice(0, 200);
+    try {
+      const r = await fetch(API + path, { headers: { Accept: 'application/json', Authorization: 'Bearer ' + TOKEN }, signal: c.signal });
+      const j = await r.json().catch(() => null), e0 = j && j.errors && j.errors[0];
+      const ok = r.ok && !!j && j.status !== 'error';
+      if (ok) S.lastOkAt = Date.now(); else S.errs++;
+      return { status: r.status, ok, ms: Date.now() - t0, j: ok ? j : null, error: ok ? null : clean('HTTP ' + r.status + (e0 ? ' ' + (e0.message || e0.errorCode || '') : '')) };
+    } catch (e) { S.errs++; return { status: null, ok: false, ms: Date.now() - t0, j: null, error: clean(e.name === 'AbortError' ? 'timed out' : e.message) }; }
+    finally { clearTimeout(t); }
+  };
+  const p = chainQ.then(run, run); chainQ = p.catch(() => {}); return p;
+}
+
 /* ---------- instrument master (public file, no auth): maps names/symbols -> instrument_key ---------- */
 const NAME2KEY = {}, SYM2KEY = {}, IDX = {};
 const norm = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '');
@@ -136,4 +154,16 @@ async function indices(ids) {   // ids: NSE index ids like NIFTY_50 -> { px, pre
   return { px, prev, prevDate: prevDateCache.v, vix, fresh: moved >= Math.ceil(n / 2), src: 'upstox', missing: ids.filter(id => !(id in px)) };
 }
 const status = () => ({ configured: !!TOKEN, ok: configured() && S.lastOkAt > 0 && Date.now() - S.lastOkAt < 30 * 60e3, tokenRejected: !!S.last401 && Date.now() - S.last401 < 6 * 3600e3, calls: S.calls, errs: S.errs, lastErr: S.lastErr, lastOkAt: S.lastOkAt || null, instruments: S.instCount, instErr: S.instErr });
-module.exports = { configured, loadInstruments, keyFor, ltp, recent, candlesRange, intradayToday, chain, expiries, indices, status, IDX, SYM2KEY, _get: get };
+/* feed test: two read-only calls (live Nifty 50 quote, newest daily candle). Reports status, timing and a small sample; never the token. */
+async function feedTest() {
+  if (!TOKEN) return { feed: 'upstox', ok: false, note: 'no token' };
+  const key = 'NSE_INDEX|Nifty 50', t0 = Date.now(), now = Date.now();
+  const q = await probe('/v3/market-quote/ltp?instrument_key=' + enc(key));
+  const c = await probe('/v3/historical-candle/' + enc(key) + '/days/1/' + isoDay(now) + '/' + isoDay(now - 10 * 86400e3), 20000);   // a 10-day window always holds at least one trading day
+  let price = null, candleDate = null, close = null, why = [];
+  if (q.ok) { const v = Object.values(q.j.data || {})[0]; price = v ? +(v.last_price != null ? v.last_price : v.ltp) : null; if (!(price > 0)) { price = null; why.push('quote: no price in reply'); } } else why.push('quote: ' + q.error);
+  if (c.ok) { const b = parseCandles(c.j); const last = b[b.length - 1]; if (last) { candleDate = isoDay(last.t * 1000); close = last.c; } else why.push('candle: no candle in reply'); } else why.push('candle: ' + c.error);
+  return { feed: 'upstox', ok: price != null && candleDate != null, ms: Date.now() - t0, status: { quote: q.status, candle: c.status },
+    sample: { nifty50: price, candleDate, candleClose: close }, error: why.length ? why.join(' · ') : null };
+}
+module.exports = { feedTest, configured, loadInstruments, keyFor, ltp, recent, candlesRange, intradayToday, chain, expiries, indices, status, IDX, SYM2KEY, _get: get };

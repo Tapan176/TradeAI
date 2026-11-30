@@ -756,7 +756,8 @@ const server = http.createServer(async (req, res) => {
       T('yahoo (stocks: India + global)', async () => { const a = await feeds.yahooBars('RELIANCE.NS', '5d'), b = await feeds.yahooBars('AAPL', '5d'); return { 'RELIANCE.NS': a.meta.regularMarketPrice, AAPL: b.meta.regularMarketPrice }; }),
       T('yahoo (India ETFs)', async () => { const q = await feeds.yahooPrices(); return { px: q.px, freshToday: q.fresh }; }),
       T('coinbase (crypto)', async () => feeds.coinbasePrices()),
-      T('kraken (crypto fallback)', async () => feeds.krakenPrices())
+      T('kraken (crypto fallback)', async () => feeds.krakenPrices()),
+      UPX.feedTest().catch(e => ({ feed: 'upstox', ok: false, error: 'probe failed' }))   // never throws by design; no message here in case it ever carried request details
     ]);
     return send(200, { istNow: istNow(), feeds: r });
   }
