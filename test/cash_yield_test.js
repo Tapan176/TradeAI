@@ -8,7 +8,7 @@ const dec = s => JSON.parse(zlib.gunzipSync(Buffer.from(s.slice(3), 'base64')));
 
 function seed(dir) {
   const FNO = require('../fno.js'), H = require('../replay/fno_hist.json'), PB = require('../engine.js');
-  const f = FNO.create({ quiet: true, cfg: { startBalance: 50000, underlyings: ['NIFTY', 'BANKNIFTY'] }, history: { NIFTY: H.NIFTY, BANKNIFTY: H.BANKNIFTY }, vixHist: H.VIX.map(x => x.c), date: '2026-11-27' }).state;
+  const f = FNO.create({ quiet: true, cfg: { startBalance: 100000, underlyings: ['NIFTY', 'BANKNIFTY'] }, history: { NIFTY: H.NIFTY, BANKNIFTY: H.BANKNIFTY }, vixHist: H.VIX.map(x => x.c), date: '2026-11-27' }).state;
   f.realized = 9.92; f.interest = 9.92;                                      // what the live F&O account had: one day of 5% interest, no trades
   const c = PB.createBot({ quiet: true, cfg: { startBalance: 500, cashYieldPa: 0.04, symbols: [{ id: 'BTC-USD', price: 100, vol: 0.002 }] } }).state;
   c.cash += 1.5; c.interest = 1.5;
@@ -39,7 +39,7 @@ for (const m of ['http', 'https']) { const x = require(m); for (const f of ['req
     seed(dir);
     const a = await run(dir, {});
     const fno = a.books.find(b => b.slot === 'fno'), cr = a.books.find(b => b.slot === 'crypto');
-    assert.ok(Math.abs(fno.equity - 50000) < 1e-6 && Math.abs(fno.realized) < 1e-6, 'F&O back to its start with no trades: ' + fno.equity);
+    assert.ok(Math.abs(fno.equity - 100000) < 1e-6 && Math.abs(fno.realized) < 1e-6, 'F&O back to its start with no trades: ' + fno.equity);
     assert.ok(Math.abs(cr.equity - 500) < 1e-6, 'crypto back to its start: ' + cr.equity);
     assert.ok(/removed 9.92 of simulated cash interest from fno/.test(a.log) && /removed 1.50 of simulated cash interest from crypto/.test(a.log));
     const saved = dec(fs.readFileSync(path.join(dir, 'state-fno.json'), 'utf8'));
@@ -47,11 +47,11 @@ for (const m of ['http', 'https']) { const x = require(m); for (const f of ['req
 
     const b = await run(dir, {});                                              // restart: nothing removed twice
     assert.ok(!/removed .* simulated cash interest/.test(b.log), 'removed only once');
-    assert.ok(Math.abs(b.books.find(x => x.slot === 'fno').equity - 50000) < 1e-6);
+    assert.ok(Math.abs(b.books.find(x => x.slot === 'fno').equity - 100000) < 1e-6);
 
     seed(dir);
     const c = await run(dir, { CASH_YIELD: 'on' });                             // switched back on: left alone
-    assert.ok(Math.abs(c.books.find(x => x.slot === 'fno').equity - 50009.92) < 1e-6, 'CASH_YIELD=on keeps interest');
+    assert.ok(Math.abs(c.books.find(x => x.slot === 'fno').equity - 100009.92) < 1e-6, 'CASH_YIELD=on keeps interest');
     console.log('cash yield checks passed');
   } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { } }
 })().catch(e => { console.error(e.message); process.exit(1); });

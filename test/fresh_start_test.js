@@ -2,7 +2,7 @@
 // The one-time fresh start, on the real server with made-up market data (nothing leaves this machine).  node test/fresh_start_test.js
 const { spawn } = require('child_process'), fs = require('fs'), os = require('os'), path = require('path'), zlib = require('zlib'), assert = require('assert');
 const ROOT = path.join(__dirname, '..'), ID = '2026-11-29-small-capital', sleep = ms => new Promise(r => setTimeout(r, ms));
-const AMOUNTS = { nse: 100000, fno: 50000, instocks: 100000, gstocks: 1000, macro: 500, india: 100000, crypto: 500 }, OLD = 999999;
+const AMOUNTS = { nse: 100000, fno: 100000, instocks: 100000, gstocks: 1000, macro: 500, india: 100000, crypto: 500 }, OLD = 999999;
 const FAKE = `
 const ok = j => Promise.resolve({ ok: true, status: 200, headers: { getSetCookie: () => [], get: () => null }, json: async () => j, text: async () => JSON.stringify(j) });
 const R = require(${JSON.stringify(path.join(ROOT, 'replay', 'indices_replay.json'))});

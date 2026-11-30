@@ -45,6 +45,17 @@ function noCashYield(sl) {
     S.interestRemoved = (S.interestRemoved || 0) + S.interest; S.interest = 0;
   }
 }
+/* Capital changes the owner asked for, applied once to an account that is already running: money is added, trades and history stay.
+ * An account whose start amount was edited since (not at `from`) is left alone. */
+const CAPITAL = { fno: { id: '2026-11-30-fno-1lakh', from: 50000, to: 100000 } };
+function topUp(sl) {
+  const c = CAPITAL[sl.name], S = sl.bot && sl.bot.state; if (!c || !S || S.capitalId === c.id) return;
+  if (S.cfg.startBalance === c.from) {
+    const d = c.to - c.from; S.cfg.startBalance = c.to; if (S.cfg.defaults) S.cfg.defaults.startBalance = c.to; S.peak += d; (S.equity || []).forEach(q => { if (q && typeof q.eq === 'number') q.eq += d; });
+    console.log('capital of', sl.name, 'raised from', c.from, 'to', c.to);
+  }
+  S.capitalId = c.id;
+}
 const NO_TARGET = process.env.EXIT_TARGETS === 'off';   // EXIT_TARGETS=off: paper books never take profit at a price target. Default keeps the strategies' own targets (placeholders are shown as "no target")
 const CF = require('./lab/cryptofeeds.js');
 const KRAKEN = { 'BTC-USD': 'XBTUSD', 'ETH-USD': 'ETHUSD', 'SOL-USD': 'SOLUSD' };
@@ -257,7 +268,7 @@ function mkSlot(name) { return slots[name] = { name, bot: null, paused: false, c
  * state that does not carry this id. The old state is archived first and is replaced only after a new account was built from live
  * data; if the data feed fails, the old account keeps running and it is tried again later. Change the id to repeat it; set the env
  * var FRESH_START=off to disable. */
-const FRESH = process.env.FRESH_START === 'off' ? null : { id: '2026-11-29-small-capital', amounts: { nse: 100000, fno: 50000, instocks: 100000, gstocks: 1000, macro: 500, india: 100000, crypto: 500 }, lab: { IN: 50000, CRYPTO: 500 } };
+const FRESH = process.env.FRESH_START === 'off' ? null : { id: '2026-11-29-small-capital', amounts: { nse: 100000, fno: 100000, instocks: 100000, gstocks: 1000, macro: 500, india: 100000, crypto: 500 }, lab: { IN: 50000, CRYPTO: 500 } };
 async function freshStart(n) {
   const s = slots[n];
   if (!FRESH || n === 'practice' || n === 'manual' || !s || !s.bot || s.bot.state.epoch === FRESH.id || s.resetting || Date.now() - (s.resetTried || 0) < 10 * 60e3) return false;
@@ -336,7 +347,7 @@ async function initFno(sl, fresh) {
   if (!NSE_IDS.size && loadReplay()) NSE_IDS = new Set(loadReplay().syms);
   let q; try { q = await feeds.nseIndices(); } catch (e) { sl.note = 'NSE feed unavailable (needed for spot + India VIX): ' + e.message; return; }
   const hist = {}; FNO_UNDS.forEach(u => { hist[u] = H[u].map(b => ({ o: b.o, h: b.h, l: b.l, c: b.c })); const id = FNO.UND[u].idx; if (q.prevDate && q.prevDate > H[u][H[u].length - 1].d && q.prev[id]) hist[u].push({ o: q.prev[id], h: q.prev[id], l: q.prev[id], c: q.prev[id] }); });
-  sl.bot = FNO.create({ cfg: { adaptive: LEARN, underlyings: FNO_UNDS, startBalance: sl.startAmount || +process.env.START_BALANCE_FNO || 50000 }, history: hist, vixHist: H.VIX.map(x => x.c), date: istNow().date });
+  sl.bot = FNO.create({ cfg: { adaptive: LEARN, underlyings: FNO_UNDS, startBalance: sl.startAmount || +process.env.START_BALANCE_FNO || 100000 }, history: hist, vixHist: H.VIX.map(x => x.c), date: istNow().date });
   sl.bot.state.vix = q.vix || H.VIX[H.VIX.length - 1].c;
 }
 async function tickFno(sl) {
@@ -474,7 +485,7 @@ async function loop(sl) {
     if (!sl.bot) { await def.init(sl, false); if (!sl.bot) return; }
     if (await freshStart(sl.name)) vaultStates('Fresh start ' + sl.name).catch(() => {});
     if (sl.bot && sl.name !== 'fno') sl.bot.state.cfg.noTarget = NO_TARGET;   // applies to saved accounts and their open trades too
-    if (sl.bot && sl.name !== 'practice') noCashYield(sl);
+    if (sl.bot && sl.name !== 'practice') { noCashYield(sl); topUp(sl); }
     if (sl.bot && tradeSig[sl.name] === undefined && sl.name !== 'practice') tradeSig[sl.name] = bookSig(sl.bot.state);   // baseline as loaded, before it can trade
     if (!sl.paused) await def.tick(sl);
   } catch (e) {
@@ -1023,7 +1034,7 @@ function watchTrades() {
   order.forEach(n => mkSlot(n));
   for (const n of order.filter(x => x === 'practice')) { try { await DEFS[n].init(slots[n], false); } catch (e) { console.error('init', n, e.message); slots[n].note = e.message; } }
   await Promise.all(order.filter(x => x !== 'practice').map(async n => { try { await DEFS[n].init(slots[n], false); } catch (e) { console.error('init', n, e.message); slots[n].note = e.message; } }));
-  order.forEach(n => { if (n !== 'practice' && slots[n].bot) noCashYield(slots[n]); });   // before anything reads the balances
+  order.forEach(n => { if (n !== 'practice' && slots[n].bot) { noCashYield(slots[n]); topUp(slots[n]); } });   // before anything reads the balances
   (async () => {   // not awaited: fetching new history can take minutes and must not delay price polling, the AI Lab or the shutdown handler
     let restarted = 0; for (const n of order) if (await freshStart(n)) restarted++;
     if (restarted) await vaultStates('Fresh start: ' + restarted + ' accounts');   // push at once: a restart must not bring the old state back
