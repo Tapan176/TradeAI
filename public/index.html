@@ -1413,24 +1413,9 @@ document.addEventListener('click',function(e){var t=e.target;if(!t.closest)retur
 function plPct(x){return x==null?'–':(x>0?'▲ +':x<0?'▼ −':'')+Math.abs(x*100).toFixed(2)+'%'}
 function plCls(x){return x>0?'pos2':x<0?'neg2':''}
 function money(cur,x){return x==null?'–':cur+num(x,x<100?2:0)}
-function bookSum(mk){var L=LAB.d;if(!L)return null;var s={eq:0,st:0,open:0,tr:0};L.bots.forEach(function(b){var m=b.books&&b.books[mk];if(m){s.eq+=m.equity;s.st+=m.start}s.open+=b.open||0;s.tr+=(b.byBook&&b.byBook[mk]?b.byBook[mk].trades:0)});s.cur=L.bots[0]&&L.bots[0].books[mk]?L.bots[0].books[mk].cur:'';s.pct=wpct(L.bots.map(function(b){var m=b.books&&b.books[mk];return m?{start:m.start,pct:m.pnlPct}:null}));return s}
 function wpct(a){var n=0,d=0;a.forEach(function(x){if(x&&x.pct!=null&&x.start){n+=x.pct*x.start;d+=x.start}});return d?n/d:0}
 function wlFetch(){if(LAB.pxBusy||Date.now()-(LAB.pxAt||0)<15000)return;LAB.pxBusy=true;jf('/api/lab/prices').then(function(j){LAB.px=j;overlayPx();LAB.pxAt=Date.now();LAB.pxBusy=false;if(ui.tab==='home')homePaint()}).catch(function(){LAB.pxBusy=false})}
 
-/* ---------- Today: hero + watchlist go on top of the existing sections ---------- */
-function heroHtml(){
-  var L=LAB.d,h='';
-  var one=function(mk,label){var s=bookSum(mk);if(!s)return '<div class="hc"><div class="k">'+label+'</div><div class="skel" style="height:44px;margin-top:8px"></div></div>';
-    return '<button class="hc" data-tab="bots" data-botmk-go="'+mk+'"><div class="k">'+label+'</div><div class="big">'+money(s.cur,s.eq)+'</div><div class="pl '+plCls(s.pct)+'">'+plPct(s.pct)+' <span style="font-weight:400;color:var(--ink2)">'+(s.eq-s.st>=0?'+':'−')+s.cur+num(Math.abs(s.eq-s.st),Math.abs(s.eq-s.st)<100?2:0)+'</span></div><div class="s">'+s.open+' open · '+s.tr+' closed trades · 4 bots</div></button>'};
-  h+='<div class="hero">'+one('CRYPTO','AI Lab · Crypto')+one('IN','AI Lab · India')+'</div>';
-  var c=nseClock();
-  h+='<div class="chips"><span class="cp"><span class="dot '+(c.open?'on':'warn')+'" style="margin:0"></span>India '+(c.open?'open':'closed')+'</span><span class="cp"><span class="dot on" style="margin:0"></span>Crypto 24×7</span>'+(L?'<span class="cp">LLM '+(L.llm.configured?L.llm.calls+'/'+(L.llm.cap||'–')+' calls':'off')+'</span><span class="cp">Vault '+(L.vault.configured?'on':'off')+'</span>':'')+'</div>';
-  var px=LAB.px;
-  h+='<div class="card wl" style="margin-bottom:10px"><div class="row"><h2>Watchlist</h2><button data-tab="charts" style="min-height:28px;padding:2px 10px;font-size:12px">Charts →</button></div>'+(px&&px.length?px.map(function(p){var up=p.chg>0,dn=p.chg<0;return '<div class="it" data-wl="'+esc(p.sym)+'"><div class="nm"><b>'+esc(p.name)+'</b><small>'+esc(p.sym)+' · '+(p.open?'open':'closed')+'</small></div><div class="px"><b>'+esc(p.cur)+num(p.price,p.price<100?2:0)+'</b><span class="'+(up?'pos2':dn?'neg2':'')+'">'+(p.chg==null?'–':(up?'▲ +':dn?'▼ −':'')+Math.abs(p.chg*100).toFixed(2)+'%')+'</span></div></div>'}).join(''):'<div class="skel" style="height:90px"></div>')+'</div>';
-  return h;
-}
-var _homePaint=homePaint;
-homePaint=function(){var el0=$('#homeroot'),hs=hsSave(el0);_homePaint();var el=$('#homeroot');if(el){el.insertAdjacentHTML('afterbegin',heroHtml());if(hs.length)hsRestore(el,hs)}wlFetch()};
 document.addEventListener('click',function(e){var w=e.target.closest&&e.target.closest('[data-wl]');if(w){LAB.ch.sym=w.getAttribute('data-wl');LAB.ch.data=null;goTab('charts');try{chLoad(true)}catch(x){}}},true);
 
 /* ---------- Bots screen ---------- */
@@ -1485,20 +1470,20 @@ function botsPaint(force){
   DIRTY.bots=0;
   var all=accounts(),mk=APP.acmk,ty=APP.acty,h='';
   var shown=all.filter(function(a){return (mk==='ALL'||a.mk===mk||(mk==='USD'&&a.cur==='$'))&&(ty==='ALL'||a.kind===ty)});
-  /* totals per currency for what is shown (rupees and dollars are never added together) */
-  var T={};shown.forEach(function(a){if(a.eq==null)return;var t=T[a.cur]||(T[a.cur]={e:0,s:0,n:0,a:[]});t.e+=a.eq;t.s+=a.start;t.n++;t.a.push(a)});
-  h+='<div class="actot">'+(Object.keys(T).length?Object.keys(T).map(function(c){var t=T[c],pl=t.e-t.s;return '<div class="x"><div class="k">Total in '+(c==='₹'?'rupees':'dollars')+' · '+t.n+' accounts</div><div class="v">'+money(c,t.e)+'</div><div class="p '+plCls(pl)+'">'+(pl>=0?'+':'−')+c+num(Math.abs(pl),Math.abs(pl)<100?2:0)+' · return '+plPct(wpct(t.a))+'</div></div>'}).join(''):'<div class="skel" style="height:84px"></div><div class="skel" style="height:84px"></div>')+'</div>';
+  /* totals per currency for what is shown (rupees and dollars are never added together). Paper books only: AI Lab bots test copies of the same signals */
+  var T={};shown.forEach(function(a){if(a.eq==null||a.kind==='LAB')return;var t=T[a.cur]||(T[a.cur]={e:0,s:0,n:0,a:[]});t.e+=a.eq;t.s+=a.start;t.n++;t.a.push(a)});
+  h+='<div class="actot">'+(Object.keys(T).length?Object.keys(T).map(function(c){var t=T[c],pl=t.e-t.s;return '<div class="x"><div class="k">Paper books in '+(c==='₹'?'rupees':'dollars')+' · '+t.n+' accounts</div><div class="v">'+money(c,t.e)+'</div><div class="p '+plCls(pl)+'">'+(pl>=0?'+':'−')+c+num(Math.abs(pl),Math.abs(pl)<100?2:0)+' · return '+plPct(wpct(t.a))+'</div></div>'}).join(''):shown.length&&shown.every(function(a){return a.kind==='LAB'})?'<div class="x"><div class="k">AI Lab</div><div class="p" style="color:var(--ink2);font-weight:500">Each bot is a separate test of the same signals, so they are not added up.</div></div>':'<div class="skel" style="height:84px"></div><div class="skel" style="height:84px"></div>')+'</div>';
   h+='<div class="acfil">'+ACMK.map(function(o){return '<button data-acmk="'+o[0]+'" class="'+(mk===o[0]?'on':'')+'">'+o[1]+'</button>'}).join('')+'</div>';
   h+='<div class="acfil">'+ACTY.map(function(o){return '<button data-acty="'+o[0]+'" class="'+(ty===o[0]?'on':'')+'">'+o[1]+'</button>'}).join('')+'</div>';
   [['IN','India · rupees'],['CRYPTO','Crypto · dollars'],['GLOBAL','Global stocks & commodities · dollars']].forEach(function(sec){
     var A=shown.filter(function(a){return a.mk===sec[0]});if(!A.length)return;
-    var e=0,c=A[0].cur;A.forEach(function(a){if(a.eq!=null)e+=a.eq});var w=wpct(A);
-    h+='<div class="acsec"><h3>'+sec[1]+'</h3><span>'+money(c,e)+' · <b class="'+plCls(w)+'">'+plPct(w)+'</b></span></div><div class="aclist">'+A.map(acRow).join('')+'</div>';
+    var B=A.filter(function(a){return a.kind==='BOOK'}),e=0,c=A[0].cur;B.forEach(function(a){if(a.eq!=null)e+=a.eq});var w=wpct(B);
+    h+='<div class="acsec"><h3>'+sec[1]+'</h3>'+(B.length?'<span>paper books '+money(c,e)+' · <b class="'+plCls(w)+'">'+plPct(w)+'</b></span>':'')+'</div><div class="aclist">'+A.map(acRow).join('')+'</div>';
   });
   if(!all.length)h+='<div class="aclist"><div class="skel" style="height:62px"></div><div class="skel" style="height:62px;margin-top:2px"></div></div>';
   else if(!shown.length)h+='<div class="card sub" style="margin-top:10px">No accounts match these filters.</div>';
   var npos=allPos().length;h+='<button class="fundlink" data-tab="activity" style="margin-top:14px">'+npos+' open position'+(npos===1?'':'s')+' and recent trades · Activity <span>→</span></button>';
-  h+='<div class="hint" style="margin:12px 2px">AI Lab bots and paper books are separate pots of paper money. Tap any account to see its page and change its amounts in Settings. <a href="#funds" data-tab="funds">Funds</a> has the full money breakdown.</div>';
+  h+='<div class="hint" style="margin:12px 2px">AI Lab bots and paper books are separate pots of paper money. AI Lab bots are not in the totals: C, C0 and Q only take bot A\'s signals (after their own checks), so adding them would count the same trades more than once. Tap any account to see its page and change its amounts in Settings. <a href="#funds" data-tab="funds">Funds</a> has the full money breakdown.</div>';
   if(el.__h===h&&el.firstElementChild)return;
   el.__h=h;setHTML(el,h);
 }
@@ -1625,10 +1610,6 @@ function fundsPaint(force){
   h+='<div class="sect"><h3>Funds <span class="hint" style="text-transform:none;letter-spacing:0;font-weight:500">'+(F&&liveFresh()?'● live ':'')+(F?new Date(F.ts).toLocaleTimeString('en-IN',{hour12:false}):'')+'</span></h3>'+mkSelect('fundmk',mk,null)+'</div>';
   if(!F){el.innerHTML=h+'<div class="skel" style="height:120px"></div><div class="skel" style="height:160px;margin-top:8px"></div>';return}
   var lab=F.lab.filter(function(a){return mk==='ALL'||a.book===mk}),bk=F.books.filter(function(b){return mk==='ALL'||(SLOTMK[b.slot]||'IN')===mk});
-  /* totals per currency: never mix rupees and dollars; practice replay is not live money */
-  var T={};function tot(c){return T[c]||(T[c]={lab:{n:0,s:0,e:0},bk:{n:0,s:0,e:0}})}
-  lab.forEach(function(a){var t=tot(a.currency).lab;t.n++;t.s+=a.start;t.e+=a.equity});
-  bk.forEach(function(b){if(!b.ready||b.practice)return;var t=tot(b.currency).bk;t.n++;t.s+=b.start;t.e+=b.equity});
   h+='<div class="hint" style="margin:0 2px 8px">The detailed money breakdown of every account. Totals are on <a href="#bots" data-tab="bots">Accounts</a>; start amounts and sizing are changed in each account\'s Settings.</div>';
   /* AI Lab */
   ['CRYPTO','IN'].forEach(function(k){
@@ -1793,7 +1774,6 @@ document.addEventListener('keydown',function(e){if(e.key==='Escape'&&SB.open)sbC
   sb.addEventListener('touchend',function(e){if(x0!=null&&e.changedTouches[0].clientX-x0<-60)sbClose();x0=null},{passive:true})})();
 /* a repaint while the page is being scrolled snaps the scroll offset back: hold it until the scroll stops */
 var _labPaint=labPaint;labPaint=function(){if(scrolling()){DIRTY.lab=1;return}DIRTY.lab=0;_labPaint.apply(this,arguments)};
-var _homePaint2=homePaint;homePaint=function(){if(scrolling()){DIRTY.home=1;return}DIRTY.home=0;_homePaint2.apply(this,arguments)};
 window.addEventListener('click',function(){SCROLLAT=0},true);
 window.addEventListener('change',function(){SCROLLAT=0},true);
 setInterval(function(){if(scrolling())return;if(DIRTY.lab&&ui.tab==='lab')labPaint();if(DIRTY.acct&&ui.tab==='acct')acctPaint();if(DIRTY.act&&ui.tab==='activity')actPaint();if(DIRTY.botpg&&ui.tab==='bot')botPgPaint();if(DIRTY.home&&ui.tab==='home')homePaint();if(DIRTY.bots&&ui.tab==='bots')botsPaint();if(DIRTY.funds&&ui.tab==='funds')fundsPaint()},400);
@@ -2036,7 +2016,8 @@ function tName(s){return SYMNAME[s]||String(s||'').replace(/_/g,' ')}
 var STRATLBL={trendvote:'Trend vote',trend:'Trend (EMA cross)',breakout:'Breakout',donchian55:'55-bar breakout',libvote:'Library vote',core:'Core trend',meanrev:'Mean reversion',trendhold:'Trend hold',iron_condor:'Iron condor',fut_trend:'Futures trend',bull_call_spread:'Bull call spread',bear_put_spread:'Bear put spread',long_call:'Long call',long_put:'Long put'};
 function tStrat(s){return s?(STRATLBL[s]||tName(s)):''}
 function tradeRow(t){
-  var open=ledIsOpen(t),c=t.pnl==null?'':t.pnl>0?'pos2':t.pnl<0?'neg2':'',sub=t.kind==='lab'?t.acctName:t.acctName+(t.strategy?' · '+tStrat(t.strategy):'');
+  var tw=t.kind==='lab'?labTwins()[t.key]:null;
+  var open=ledIsOpen(t),c=t.pnl==null?'':t.pnl>0?'pos2':t.pnl<0?'neg2':'',sub=t.kind==='lab'?t.acctName+(tw?' · same trade also in bot '+tw.join(', '):''):t.acctName+(t.strategy?' · '+tStrat(t.strategy):'');
   var line=tQty(t)+' @ '+tPx(t.cur,t.entry)+' → '+(open?tPx(t.cur,t.price):tPx(t.cur,t.exit))+(open?'':' · '+(t.closeTs?tWhen(t.closeTs).split(', ')[1]:''));
   return '<button class="trow" data-tk="'+esc(t.key)+'"><span class="tl"><span class="tn"><i class="tside '+(t.side==='SHORT'?'s':t.side==='LONG'?'l':'')+'">'+esc(t.side==='LONG'?'BUY':t.side==='SHORT'?'SELL':'SPREAD')+'</i><b>'+esc(tName(t.name))+'</b></span><small>'+esc(sub)+'</small><small class="num">'+esc(line)+'</small>'+(!open&&t.exitReason?'<small>Exit: '+esc(t.exitReason)+'</small>':'')+'</span>'+
     '<span class="tr"><b class="'+c+'">'+tMoney(t.cur,t.pnl)+'</b><small class="'+c+'">'+tPct(t.pnlPct)+'</small><small>'+(t.r!=null&&isFinite(t.r)?(t.r>0?'+':'')+t.r.toFixed(2)+'R':'')+'</small></span></button>';
@@ -2045,11 +2026,19 @@ function ledFiltered(open){
   var d=LED.d;if(!d)return [];var mk=APP.acmk||'ALL',a=APP.tacct,q=APP.tq.toLowerCase();
   return (open?d.open:d.closed).filter(function(t){return (mk==='ALL'||ledMk(t)===mk||(mk==='USD'&&t.cur==='$'))&&(a==='ALL'||t.acct===a)&&(!q||(tName(t.name)+' '+t.symbol+' '+t.acctName+' '+(t.strategy||'')+' '+(t.exitReason||'')).toLowerCase().indexOf(q)>=0)});
 }
+/* the same AI Lab trade taken by several bots (C, C0 and Q copy bot A's signals): key -> list of bots */
+function labTwins(){var d=LED.d;if(!d)return {};if(LED.twinsFor===d)return LED.twins;var g={},out={};
+  d.open.concat(d.closed).forEach(function(t){if(t.kind!=='lab')return;var k=[t.symbol,t.side,Number(t.entry).toPrecision(7),t.openTs].join('|');(g[k]=g[k]||[]).push(t)});
+  Object.keys(g).forEach(function(k){var a=g[k];if(a.length>1)a.forEach(function(t){out[t.key]=a.filter(function(x){return x!==t}).map(function(x){return x.acct})})});
+  LED.twinsFor=d;LED.twins=out;return out}
 function tradeStats(list,open){
+  /* AI Lab bots are separate tests of the same signals: their P&L is totalled only when one bot is picked, never across bots or with the paper books */
+  var lab=APP.tacct==='ALL'?list.filter(function(t){return t.kind==='lab'}).length:0;if(lab)list=list.filter(function(t){return t.kind!=='lab'});
+  var note=lab?'<div class="x"><div class="k">AI Lab · '+lab+' '+(open?'open':'closed')+'</div><div class="p" style="color:var(--ink2);font-weight:500">Not in these totals: the bots test copies of the same signals. Pick one AI Lab bot to see its total.</div></div>':'';
   var by={};list.forEach(function(t){var c=by[t.cur]||(by[t.cur]={pnl:0,n:0,w:0,fees:0,today:0});if(t.pnl!=null){c.pnl+=t.pnl;c.n++;if(t.pnl>0)c.w++;if(!open&&tDay(t.closeTs)==='Today')c.today+=t.pnl}c.fees+=t.fees||0});
   var ks=Object.keys(by).sort();
-  if(!ks.length)return '<div class="x"><div class="k">'+(open?'Open P&amp;L':'Closed P&amp;L')+'</div><div class="v">–</div></div>';
-  return ks.map(function(c){var s=by[c];return '<div class="x"><div class="k">'+(open?'Open P&amp;L':'Closed P&amp;L')+' · '+(c==='₹'?'rupees':'dollars')+'</div><div class="v '+plCls(s.pnl)+'">'+tMoney(c,s.pnl)+'</div><div class="p" style="color:var(--ink2);font-weight:500">'+(open?s.n+' open · '+s.w+' in profit':s.n+' trades · '+Math.round(s.w/s.n*100)+'% won · today '+tMoney(c,s.today))+'</div></div>'}).join('');
+  if(!ks.length)return (lab?'':'<div class="x"><div class="k">'+(open?'Open P&amp;L':'Closed P&amp;L')+'</div><div class="v">–</div></div>')+note;
+  return note+ks.map(function(c){var s=by[c];return '<div class="x"><div class="k">'+(open?'Open P&amp;L':'Closed P&amp;L')+' · '+(c==='₹'?'rupees':'dollars')+'</div><div class="v '+plCls(s.pnl)+'">'+tMoney(c,s.pnl)+'</div><div class="p" style="color:var(--ink2);font-weight:500">'+(open?s.n+' open · '+s.w+' in profit':s.n+' trades · '+Math.round(s.w/s.n*100)+'% won · today '+tMoney(c,s.today))+'</div></div>'}).join('');
 }
 function freshLine(){
   var age=LED.d?Math.max(0,Math.round((Date.now()-LED.at)/1000)):null,c=nseClock();
@@ -2188,8 +2177,8 @@ homePaint=function(){
   var el=$('#homeroot');if(!el)return;if(scrolling()){DIRTY.home=1;return}
   if(!PRO.fundsBusy&&(!PRO.funds||Date.now()-(PRO.fundsAt||0)>10000)&&!liveFresh()){PRO.fundsBusy=true;jf('/api/funds').then(function(j){PRO.funds=j;PRO.fundsAt=Date.now();PRO.fundsBusy=false;if(ui.tab==='home')homePaint()}).catch(function(){PRO.fundsBusy=false})}
   posFetch();wlFetch();
-  var all=accounts(),T={},h='',c0=nseClock();all.forEach(function(a){if(a.eq==null)return;var t=T[a.cur]||(T[a.cur]={e:0,s:0,n:0,a:[]});t.e+=a.eq;t.s+=a.start;t.n++;t.a.push(a)});
-  h+='<div class="actot">'+(Object.keys(T).length?Object.keys(T).map(function(c){var t=T[c],pl=t.e-t.s;return '<button class="x" data-tab="bots" data-acmk-go="'+(c==='₹'?'IN':'USD')+'" style="text-align:left;font:inherit;color:inherit"><div class="k">All '+(c==='₹'?'rupee':'dollar')+' accounts · '+t.n+'</div><div class="v">'+money(c,t.e)+'</div><div class="p '+plCls(pl)+'">'+(pl>=0?'+':'−')+c+num(Math.abs(pl),Math.abs(pl)<100?2:0)+' · return '+plPct(wpct(t.a))+'</div></button>'}).join(''):'<div class="skel" style="height:90px"></div><div class="skel" style="height:90px"></div>')+'</div>';
+  var all=accounts(),T={},h='',c0=nseClock();all.forEach(function(a){if(a.eq==null||a.kind==='LAB')return;   /* paper books only: AI Lab bots test copies of the same signals */var t=T[a.cur]||(T[a.cur]={e:0,s:0,n:0,a:[]});t.e+=a.eq;t.s+=a.start;t.n++;t.a.push(a)});
+  h+='<div class="actot">'+(Object.keys(T).length?Object.keys(T).map(function(c){var t=T[c],pl=t.e-t.s;return '<button class="x" data-tab="bots" data-acmk-go="'+(c==='₹'?'IN':'USD')+'" style="text-align:left;font:inherit;color:inherit"><div class="k">Paper books in '+(c==='₹'?'rupees':'dollars')+' · '+t.n+'</div><div class="v">'+money(c,t.e)+'</div><div class="p '+plCls(pl)+'">'+(pl>=0?'+':'−')+c+num(Math.abs(pl),Math.abs(pl)<100?2:0)+' · return '+plPct(wpct(t.a))+'</div></button>'}).join(''):'<div class="skel" style="height:90px"></div><div class="skel" style="height:90px"></div>')+'</div>';
   h+='<div class="chips" style="margin:0 0 12px"><span class="cp"><span class="dot '+(c0.open?'on':'warn')+'" style="margin:0"></span>India '+(c0.open?'open':'closed')+'</span><span class="cp"><span class="dot on" style="margin:0"></span>Crypto 24×7</span><span class="cp"><span class="dot '+(liveFresh()?'on':'warn')+'" style="margin:0"></span>'+(liveFresh()?'Live updates':'Updating every few seconds')+'</span></div>';
   h+=capitalHtml();
   var at=attention();
