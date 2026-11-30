@@ -39,6 +39,9 @@ Set UPSTOX_TOKEN (Analytics Token). Used for: live prices over the Upstox WebSoc
 
 Then every account is also backed up to Postgres, and Upstox history is copied in while NSE is closed: 1-minute candles from 2022 and daily candles from 2000 for the traded instruments (HISTORY_SYMS replaces the list, HISTORY_FROM_YEAR, HISTORY_MAX_MB 400, HISTORY_GAP_MS 4000). The backtester reads the stored history once it covers the span. Progress: GET /api/history/status.
 
+## Your own paper trades
+With UPSTOX_TOKEN set there is a separate account, "Your trades" (START_BALANCE_MANUAL 100000, editable on its page; MANUAL_ACCOUNT=off removes it). Tap a price in the Option chain, or "Trade" on a chart, to buy or sell a stock, future or option (NSE, BSE, MCX, NSE currency). Orders need the admin token and fill only while that market is open, at the live ask (buy) or bid (sell). Optional stop and target are checked every few seconds; expiring contracts are settled at their value against the underlying. Each trade keeps your tag and note, so results can be compared by idea. Charges and margins are estimates, not your broker's. This account is never mixed into the bots' totals.
+
 ## LLM
 Two separate sets of settings:
 - NVIDIA: NVIDIA_API_KEY (starts with nvapi-). Optional NVIDIA_MODELS (comma list; names NVIDIA does not offer are skipped) and NVIDIA_BASE_URL (default https://integrate.api.nvidia.com/v1). When this key is set, it is used.

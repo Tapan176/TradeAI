@@ -69,12 +69,12 @@ async function loadInstruments() {
     setList('nse', list.concat([{ key: 'BSE_INDEX|SENSEX', sym: 'SENSEX', name: 'SENSEX', seg: 'BSE_INDEX', kind: 'index', expiry: null }]));
     const core = new Set(list.map(i => i.key));
     setWide('nse', arr.filter(x => !core.has(x.instrument_key)));
-    addUnderlyings(arr);
+    addUnderlyings(arr); addTradable(arr);
     try {   // BSE (stocks, indices, SENSEX/BANKEX options): optional
       const rb = await fetch((E.UPSTOX_ASSETS || 'https://assets.upstox.com') + '/market-quote/instruments/exchange/BSE.json.gz', { headers: { 'User-Agent': 'paperbot/1.0' } });
       if (!rb.ok) throw new Error('BSE instrument master HTTP ' + rb.status);
       const bse = JSON.parse(zlib.gunzipSync(Buffer.from(await rb.arrayBuffer())).toString('utf8'));
-      setWide('bse', bse.filter(x => x.instrument_key !== 'BSE_INDEX|SENSEX')); addUnderlyings(bse);
+      setWide('bse', bse.filter(x => x.instrument_key !== 'BSE_INDEX|SENSEX')); addUnderlyings(bse); addTradable(bse);
       S.bseErr = null;
     } catch (e) { S.bseErr = e.message; }
     S.instAt = Date.now(); S.instCount = n; S.instErr = null;
@@ -83,7 +83,7 @@ async function loadInstruments() {
       if (!rm.ok) throw new Error('MCX instrument master HTTP ' + rm.status);
       const all = JSON.parse(zlib.gunzipSync(Buffer.from(await rm.arrayBuffer())).toString('utf8')).filter(x => x.segment === 'MCX_FO');
       setList('mcx', all.filter(x => x.instrument_type === 'FUT').map(x => entry(x, 'commodity')));
-      setWide('mcx', all.filter(x => x.instrument_type !== 'FUT'));
+      setWide('mcx', all.filter(x => x.instrument_type !== 'FUT')); addTradable(all);
       MCXOPT = {};   // option contracts by commodity: used by the option chain (not by search: there are thousands)
       all.forEach(x => { if (x.instrument_type !== 'CE' && x.instrument_type !== 'PE') return; const e = entry(x, 'option'); if (!e.expiry || !(+x.strike_price > 0) || !x.underlying_key) return; (MCXOPT[e.root] || (MCXOPT[e.root] = [])).push({ key: e.key, sym: e.sym, k: +x.strike_price, side: x.instrument_type === 'CE' ? 'ce' : 'pe', exp: e.expiry, under: x.underlying_key, lot: e.lot }); });
       S.mcxErr = null;
@@ -110,6 +110,15 @@ function wideSearch(s, max) {
   }
   return hits.sort((x, y) => x[0] - y[0] || x[1] - y[1] || (x[2] < y[2] ? -1 : x[2] > y[2] ? 1 : 0) || x[3] - y[3] || (x[4][0] < y[4][0] ? -1 : 1)).slice(0, max).map(h => wideMeta(h[4]));
 }
+/* ---------- what is needed to paper trade an instrument: [SYMBOL, segment, kind, expiry, money per 1.00 of price per lot, tick, strike, underlying key] ---------- */
+const TRADE = new Map(), TRADE_SEGS = /^(NSE_EQ|BSE_EQ|NSE_FO|BSE_FO|MCX_FO|NCD_FO)$/;
+function addTradable(rows) {
+  for (const x of rows) { if (!TRADE_SEGS.test(x.segment) || !x.instrument_key) continue;
+    const eq = /_EQ$/.test(x.segment), kind = eq ? 'EQ' : x.instrument_type === 'CE' || x.instrument_type === 'PE' ? x.instrument_type : x.instrument_type === 'FUT' ? 'FUT' : null; if (!kind) continue;
+    const units = /^(MCX|NCD)_/.test(x.segment) ? +x.qty_multiplier : +(x.lot_size || (eq ? 1 : 0)); if (!(units > 0)) continue;   // MCX and currency size a lot by the multiplier, not lot_size
+    TRADE.set(x.instrument_key, [String(x.trading_symbol || x.name), x.segment, kind, x.expiry ? isoDay(+x.expiry > 1e11 ? +x.expiry : new Date(x.expiry).getTime()) : null, units, (+x.tick_size || 5) / 100, +x.strike_price || 0, x.underlying_key || null]); }
+}
+function contract(key) { const r = TRADE.get(key); return r ? { key, sym: r[0], seg: r[1], kind: r[2], expiry: r[3], units: r[4], tick: r[5], strike: r[6], underKey: r[7] } : null; }
 /* ---------- searchable instruments (indices, NSE stocks, NSE/MCX futures) ---------- */
 const LISTS = {}, META = {};
 function entry(x, kind) {
@@ -236,7 +245,7 @@ async function fullQuotes(keys) {   // v2 full market quote -> { key: {ltp, prev
   for (let i = 0; i < keys.length; i += 200) {
     const j = await get('/v2/market-quote/quotes?instrument_key=' + keys.slice(i, i + 200).map(enc).join(','), 20000);
     Object.keys(j.data || {}).forEach(n => { const v = j.data[n], key = v.instrument_token || n.replace(':', '|'), d = v.depth || {}, ltp = +v.last_price || 0;
-      out[key] = { ltp, prevClose: v.net_change != null && ltp ? ltp - v.net_change : 0, bid: +(d.buy && d.buy[0] && d.buy[0].price) || 0, ask: +(d.sell && d.sell[0] && d.sell[0].price) || 0, volume: +v.volume || 0, oi: +v.oi || 0 }; });
+      out[key] = { ltp, prevClose: v.net_change != null && ltp ? ltp - v.net_change : 0, bid: +(d.buy && d.buy[0] && d.buy[0].price) || 0, ask: +(d.sell && d.sell[0] && d.sell[0].price) || 0, volume: +v.volume || 0, oi: +v.oi || 0, ltt: +v.last_trade_time || 0 }; });
   }
   return out;
 }
@@ -344,4 +353,4 @@ async function feedTest() {
   return { feed: 'upstox', ok: price != null && candleDate != null, ms: Date.now() - t0, status: { quote: q.status, candle: c.status },
     sample: { nifty50: price, candleDate, candleClose: close }, error: why.length ? why.join(' · ') : null };
 }
-module.exports = { chainUnderlyings, chartOlder, search, meta, mcxFront, mcxUnderlyings, underKey, chainView, chartCandles, CHAIN_UNDS, feedTest, configured, loadInstruments, keyFor, ltp, recent, candlesRange, intradayToday, chain, expiries, indices, status, IDX, SYM2KEY, _get: get };
+module.exports = { contract, fullQuotes, chainUnderlyings, chartOlder, search, meta, mcxFront, mcxUnderlyings, underKey, chainView, chartCandles, CHAIN_UNDS, feedTest, configured, loadInstruments, keyFor, ltp, recent, candlesRange, intradayToday, chain, expiries, indices, status, IDX, SYM2KEY, _get: get };

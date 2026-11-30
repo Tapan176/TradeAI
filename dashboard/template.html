@@ -188,7 +188,7 @@ function poll(){var slot=ui.slot;return fetch(qs('/api/state'),{cache:'no-store'
 /* the one way to change segment: show its last view at once if it is recent, never another segment's data, then refresh it */
 var SNAPS={};
 function switchSlot(ns){
-  if(ns===ui.slot&&snap)return;
+  if(ns==='manual'||(ns===ui.slot&&snap))return;   /* your own account has no segment charts */
   if(snap&&ui.slot)SNAPS[ui.slot]={s:snap,at:Date.now()};
   ui.slot=ns;ui.loadErr='';try{localStorage.setItem('paperbot4:slot',ns)}catch(e){}
   var c=SNAPS[ns];snap=c&&Date.now()-c.at<120000?c.s:null;

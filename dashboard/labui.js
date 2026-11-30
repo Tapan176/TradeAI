@@ -151,7 +151,7 @@ function chScaffold(){
   var C=LAB.ch;
   chDrop();chFull(false);
   $('#view').innerHTML='<div class="card chcard" id="chcard"><div class="chhide"><div class="sub" id="chinfo" style="margin-bottom:4px"></div><div id="chstrip" style="display:flex;gap:6px;overflow-x:auto;padding-bottom:6px"></div><div style="margin:2px 0"><input id="chsearch" type="search" autocomplete="off" placeholder="Search stocks, indices, crypto…" aria-label="Search symbols"><div id="chres" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px"></div></div></div>'+
-   '<div class="chbar"><span class="seg">'+['1m','5m','15m','1h','1d'].map(function(t){return '<button data-chtf="'+t+'" class="'+(C.tf===t?'on':'')+'">'+t+'</button>'}).join('')+'</span><select id="chtype" aria-label="Chart type">'+CHTYPE.map(function(x){return '<option value="'+x[0]+'"'+(C.type===x[0]?' selected':'')+'>'+x[1]+'</option>'}).join('')+'</select><button id="chindbtn" aria-expanded="'+C.panel+'" class="'+(C.panel?'on':'')+'" aria-label="Indicators" title="Indicators">ƒx</button><button id="chfull" aria-label="Full screen" title="Full screen">⛶</button></div>'+
+   '<div class="chbar"><span class="seg">'+['1m','5m','15m','1h','1d'].map(function(t){return '<button data-chtf="'+t+'" class="'+(C.tf===t?'on':'')+'">'+t+'</button>'}).join('')+'</span><select id="chtype" aria-label="Chart type">'+CHTYPE.map(function(x){return '<option value="'+x[0]+'"'+(C.type===x[0]?' selected':'')+'>'+x[1]+'</option>'}).join('')+'</select><button id="chtrade" type="button" aria-label="Paper trade this" title="Paper trade this" style="display:none">Trade</button><button id="chindbtn" aria-expanded="'+C.panel+'" class="'+(C.panel?'on':'')+'" aria-label="Indicators" title="Indicators">ƒx</button><button id="chfull" aria-label="Full screen" title="Full screen">⛶</button></div>'+
    '<div class="chpanel'+(C.panel?' on':'')+'" id="chpanel">'+CHIND.map(function(x){return '<button data-chind="'+x[0]+'" aria-pressed="'+C.ind[x[0]]+'" class="'+(C.ind[x[0]]?'on':'')+'">'+x[1]+'</button>'}).join('')+'</div>'+
    '<div class="chleg" id="chleg"></div><div class="lwc" id="chhost"></div>'+
    '<div class="sub chhide" style="margin-top:6px">Dashed lines: <b style="color:#d03b3b">stop</b> / <b style="color:#0ca30c">target</b> / entry of open bot trades. ▲▼ entries, ● exits (letter = bot). Times are IST. Scroll left for older candles. Search finds stocks, futures, options (type e.g. NIFTY 26000 CE), commodities and crypto.</div></div>';
@@ -228,7 +228,9 @@ function chOlder(){
   }).catch(function(){C.olderBusy=false;o.wait=Date.now()+20000});
 }
 function chPaint(force){
-  var C=LAB.ch,host=$('#chhost');if(!host)return;if(!LW){host.innerHTML='<div class="sub">Chart library not loaded.</div>';return}
+  var C=LAB.ch,host=$('#chhost');if(!host)return;
+  var tb=$('#chtrade');if(tb)tb.style.display=C.sym.indexOf('|')>=0?(/_INDEX\|/.test(C.sym)?'none':''):/\.(NS|BO)$/.test(C.sym)?'':'none';   /* shown even when candles fail to load */
+ if(!LW){host.innerHTML='<div class="sub">Chart library not loaded.</div>';return}
   if(!C.data||!C.data.candles||!C.data.candles.length){chDrop();host.innerHTML='<div class="sub" style="padding:20px">'+(C.err?'Could not load '+esc(C.sym)+': '+esc(C.err):C.data?'No candles for '+esc(C.sym)+' yet.':'Loading…')+'</div>';var lg=$('#chleg');if(lg){lg.innerHTML='';lg.__h=''}return}
   var view=C.sym+'|'+C.tf;if(C.saved!==view){C.saved=view;chSave()}
   var fresh=force||!chObj||chObj.key!==chKey()||!host.firstChild;
