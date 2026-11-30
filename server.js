@@ -33,6 +33,18 @@ const UA = { 'User-Agent': 'Mozilla/5.0 paperbot/3.0', Accept: 'application/json
 
 const IN_SYMS = { NIFTYBEES: 'NIFTYBEES.NS', JUNIORBEES: 'JUNIORBEES.NS', BANKBEES: 'BANKBEES.NS', ITBEES: 'ITBEES.NS', PSUBNKBEES: 'PSUBNKBEES.NS', GOLDBEES: 'GOLDBEES.NS' };
 const CRYPTO = ['BTC-USD', 'ETH-USD', 'SOL-USD'];
+/* Indian brokers pay no interest on idle cash or margin, so live accounts earn none: profit comes from trades only.
+ * Interest already credited (it showed as profit on accounts with no trades) is taken back once. CASH_YIELD=on restores it. */
+const CASH_YIELD = process.env.CASH_YIELD === 'on';
+function noCashYield(sl) {
+  const S = sl.bot.state; if (CASH_YIELD) return;
+  S.cfg.cashYieldPa = 0;
+  if (S.interest > 0) {
+    if (sl.name === 'fno') S.realized -= S.interest; else S.cash -= S.interest;
+    console.log('removed', S.interest.toFixed(2), 'of simulated cash interest from', sl.name);
+    S.interestRemoved = (S.interestRemoved || 0) + S.interest; S.interest = 0;
+  }
+}
 const NO_TARGET = process.env.EXIT_TARGETS === 'off';   // EXIT_TARGETS=off: paper books never take profit at a price target. Default keeps the strategies' own targets (placeholders are shown as "no target")
 const CF = require('./lab/cryptofeeds.js');
 const KRAKEN = { 'BTC-USD': 'XBTUSD', 'ETH-USD': 'ETHUSD', 'SOL-USD': 'SOLUSD' };
@@ -452,6 +464,7 @@ async function loop(sl) {
     if (!sl.bot) { await def.init(sl, false); if (!sl.bot) return; }
     if (await freshStart(sl.name)) vaultStates('Fresh start ' + sl.name).catch(() => {});
     if (sl.bot && sl.name !== 'fno') sl.bot.state.cfg.noTarget = NO_TARGET;   // applies to saved accounts and their open trades too
+    if (sl.bot && sl.name !== 'practice') noCashYield(sl);
     if (sl.bot && tradeSig[sl.name] === undefined && sl.name !== 'practice') tradeSig[sl.name] = bookSig(sl.bot.state);   // baseline as loaded, before it can trade
     if (!sl.paused) await def.tick(sl);
   } catch (e) {
@@ -857,6 +870,7 @@ function watchTrades() {
   order.forEach(n => mkSlot(n));
   for (const n of order.filter(x => x === 'practice')) { try { await DEFS[n].init(slots[n], false); } catch (e) { console.error('init', n, e.message); slots[n].note = e.message; } }
   await Promise.all(order.filter(x => x !== 'practice').map(async n => { try { await DEFS[n].init(slots[n], false); } catch (e) { console.error('init', n, e.message); slots[n].note = e.message; } }));
+  order.forEach(n => { if (n !== 'practice' && slots[n].bot) noCashYield(slots[n]); });   // before anything reads the balances
   (async () => {   // not awaited: fetching new history can take minutes and must not delay price polling, the AI Lab or the shutdown handler
     let restarted = 0; for (const n of order) if (await freshStart(n)) restarted++;
     if (restarted) await vaultStates('Fresh start: ' + restarted + ' accounts');   // push at once: a restart must not bring the old state back

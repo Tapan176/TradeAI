@@ -508,7 +508,7 @@
         cost: cost0 + fee, stop: plan.stop, stop0: plan.stop, tp: plan.tp, high: fill, atr0: plan.atr, trail: cfg.trailOverride || plan.trail || cfg.trailAtr,
         stopDist0: fill - plan.stop, openCandle: S.candleIdx, openTick: S.tick, openTs: now(), ctx, why: sig.reason || null, conf: sig.conf != null ? sig.conf : null
       });
-      log('Executor', 'trade', 'BUY ' + qty.toPrecision(4) + ' ' + sig.symbol + ' @ ' + fmtP(fill) + ' (' + usd(cost0) + ', fee ' + usd(fee) + ') · stop ' + fmtP(plan.stop) + (cfg.noTarget ? ' · no price target' : ' · target ' + fmtP(plan.tp)));
+      log('Executor', 'trade', 'BUY ' + qty.toPrecision(4) + ' ' + sig.symbol + ' @ ' + fmtP(fill) + ' (' + usd(cost0) + ', fee ' + usd(fee) + ') · stop ' + fmtP(plan.stop) + (cfg.noTarget || plan.tp - fill >= 10 * (fill - plan.stop) ? ' · no price target (exits on stop or signal)' : ' · target ' + fmtP(plan.tp)));
     }
     function sell(pos, reason, manual) {
       const px = priceOf(pos.symbol);

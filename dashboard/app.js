@@ -112,7 +112,6 @@ function moreSheet(){
     moreItem('funds','Funds breakdown','Cash, exposure, fees and risk of every account','bots')+
     moreItem('lab','AI Lab','Bots A / B / C / C0 / Q with live decisions','lab')+
 
-    moreItem('overview','Segment detail','Full paper-book view: charts, agents, learning, playbook','overview')+
     moreItem('market','Segment charts','Paper-book candles, regimes and signals','market')+
     moreItem('trades','Search & export','Filter and download paper-book trades as CSV','trades')+
     moreItem('strategies','Strategies','Strategy registry and scores','strategies')+
@@ -233,8 +232,8 @@ setTimeout(function(){window.scrollTo(0,0)},60);
 /* ---------- slot cards: show open counts (paper book + AI Lab) ---------- */
 var _slotCard=slotCard;
 slotCard=function(s){
-  var h=_slotCard(s),n=s.open||0,mk=LABSLOT[s.slot],lab=(mk&&LAB.d)?(LAB.d.positions||[]).filter(function(p){return (p.cur==='₹'?'IN':'CRYPTO')===mk}).length:0;
-  var x='<div class="slotx"><span class="pill2">'+n+' open</span>'+(lab?'<span class="pill2">+ '+lab+' AI Lab</span>':'')+'</div>';
+  var h=_slotCard(s),n=s.open||0;   /* this account only: AI Lab positions belong to the AI Lab bots, not to a paper book */
+  var x='<div class="slotx"><span class="pill2">'+n+' open</span></div>';
   return h.replace(/<\/button>$/,x+'</button>');
 };
 /* ---------- market dropdown instead of a row of 8 buttons ---------- */
@@ -245,21 +244,10 @@ renderCtrl=function(){
   var r1=document.querySelector('#ctrl .r1');if(!r1||!snap||!snap.server||!snap.server.slots)return;
   r1.innerHTML='<label class="msel"><span>Segment</span><select id="slotsel" aria-label="Market">'+snap.server.slots.map(function(x){return '<option value="'+x.slot+'"'+(ui.slot===x.slot?' selected':'')+'>'+(SLOTNAME[x.slot]||x.slot)+'</option>'}).join('')+'</select></label>';
 };
-/* ---------- AI Lab positions also appear in the matching market's Paper-books view ---------- */
-function labPosCard(){
-  var mk=LABSLOT[ui.slot];if(!mk||!LAB.d)return '';
-  var ps=(LAB.d.positions||[]).filter(function(p){return (p.cur==='₹'?'IN':'CRYPTO')===mk}).map(function(p){return {src:'AI Lab · bot '+p.bot,col:BOTCOL[p.bot]||'#555',name:p.name||p.sym,side:p.side,cur:p.cur,entry:p.entry,price:p.last,stop:p.stop,pnl:p.pnl,r:p.r}});
-  return '<div class="card" id="labpos" style="margin-bottom:10px"><div class="row"><h2>AI Lab bots · open in '+(mk==='IN'?'India':'Crypto')+' · '+ps.length+'</h2><button data-tab="bots" style="min-height:28px;padding:2px 10px;font-size:12px">All bots →</button></div>'+(ps.length?ps.map(posRow).join(''):'<div class="sub">No open AI Lab positions in this market.</div>')+'</div>';
-}
 function postView(v){
   if(ui.tab==='market')return v+fnoCard();
   if(ui.tab==='system')return v+coverageCard();
-  if(ui.tab!=='overview')return v;
-  if(!LAB.d||Date.now()-LAB.at>15000)labFetch();
-  var h=labPosCard();if(!h)return v;
-  h=h.replace('margin-bottom:10px','margin-top:8px');
-  var mark='<div class="card" style="margin-top:8px"><h2>Open positions (',i=v.indexOf(mark);
-  return i>=0?v.slice(0,i)+h+v.slice(i):v+h;
+  return v;   /* a paper book's page shows only that book (AI Lab positions used to be inserted here) */
 }
 /* ---------- Markets / Charts: market + symbol dropdowns ---------- */
 function qMk(q){return q.cur==='₹'?'IN':/-USD$/.test(q.sym)?'CRYPTO':'GLOBAL'}
@@ -461,7 +449,7 @@ function sbHtml(){
    '<nav class="sbs" aria-label="Menu">'+
    '<h4>Portfolio</h4>'+sbItem('bots','Accounts','bots')+sbItem('activity','Activity · positions','trades',np)+sbItem('trades','Order history','trades')+sbItem('funds','Funds breakdown','overview')+
    '<h4>Trade</h4>'+sbItem('home','Home','home')+sbItem('charts','Charts','charts')+sbItem('market','Segments','market')+sbItem('setups','Setups','setups')+
-   '<h4>Bots</h4>'+sbItem('lab','AI Lab','lab')+sbItem('overview','Segment detail','overview')+sbItem('strategies','Strategies','strategies')+sbItem('bt','Backtest','bt')+
+   '<h4>Bots</h4>'+sbItem('lab','AI Lab','lab')+sbItem('strategies','Strategies','strategies')+sbItem('bt','Backtest','bt')+
    '<h4>Tools</h4>'+sbAct('search','Search','search')+sbAct('refresh','Refresh data','refresh')+sbAct('theme','Switch theme','theme')+(canInst?sbAct('install','Install app','install'):'')+sbItem('system','System &amp; feeds','system')+
    '</nav><div class="sbf" id="sbfoot">'+sbFoot()+'</div>'}
 function sbLLM(){var L=LAB.d&&LAB.d.llm;if(!L||!L.configured)return '';return '<button class="sbi" data-sb="llm"><span class="ic">'+ico('lab')+'</span><span class="t">LLM bots: '+(L.paused?'paused':'running')+'</span><span class="bd" style="'+(L.paused?'background:#d03b3b;color:#fff':'')+'">'+(L.paused?'Resume':'Pause')+'</span></button>'}
@@ -631,7 +619,7 @@ function spark(vals,start){
   return '<svg viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none" style="width:100%;height:120px;display:block" role="img" aria-label="Equity path"><line x1="0" x2="'+W+'" y1="'+y(start)+'" y2="'+y(start)+'" stroke="var(--line)" stroke-dasharray="4 4"/><polyline fill="none" stroke="'+col+'" stroke-width="2" vector-effect="non-scaling-stroke" points="'+vals.map(function(v,i){return x(i)+','+y(v)}).join(' ')+'"/></svg>';
 }
 function acctHead(slot,sub){
-  var bs=bookSlots(),h='<div class="bptop"><button class="bpback" data-tab="bots">‹ Accounts</button><button class="bpback" data-goslot="'+esc(slot)+'">Segment detail ›</button></div>';
+  var bs=bookSlots(),h='<div class="bptop"><button class="bpback" data-tab="bots">‹ Accounts</button></div>';
   if(bs.length)h+='<div class="bpstrip">'+bs.map(function(b){return '<button class="bpb'+(b.slot===slot?' on':'')+'" data-acsw="'+esc(b.slot)+'"><span class="av" style="background:var(--chip);color:var(--ink);border:1px solid var(--line)">'+esc(PBABBR[b.slot]||b.slot.slice(0,2).toUpperCase())+'</span><span><b>'+esc(slotShort(b.label))+'</b><small class="'+plCls(b.pnlPct)+'">'+(b.ready?plPct(b.pnlPct):'not running')+'</small></span></button>'}).join('')+'</div>';
   return h+'<div class="bpsub">'+ASUBS.map(function(s){return '<button data-asub2="'+s[0]+'" class="'+(sub===s[0]?'on':'')+'">'+s[1]+'</button>'}).join('')+'</div>';
 }
