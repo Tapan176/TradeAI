@@ -771,16 +771,18 @@
           manageStops();
           if (S.tick % cfg.ticksPerCandle === 0) onCandleClose();
         }
-        book();
+        book(!!feed && !feed.newCandle);
       }
     }
 
-    function book() {
+    function book(livePoll) {
       const eq = equity();
       if (eq > S.peak) S.peak = eq;
       const dd = (S.peak - eq) / S.peak;
       if (dd > S.maxDD) S.maxDD = dd;
-      S.equity.push({ t: S.tick, eq });
+      // live prices arrive every few seconds: keep one equity point a minute (the newest value replaces the last point)
+      if (livePoll && S.equity.length > 1 && now() - (S.eqAt || 0) < 60000) { S.equity[S.equity.length - 1] = { t: S.tick, eq }; return; }
+      S.eqAt = now(); S.equity.push({ t: S.tick, eq });
       if (S.equity.length > cfg.maxEquityPts) S.equity = S.equity.filter((q, i) => i % 2 === 0 || i === S.equity.length - 1);
     }
 

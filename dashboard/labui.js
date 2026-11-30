@@ -35,7 +35,7 @@ function labStatus(d){
   h+=chip(null,'queue '+d.queue+' · up '+d.uptimeMin+'m');
   var warn='';
   if(L.configured)warn+='<div class="'+(L.paused?'warnbox':'')+'" style="margin:6px 0;display:flex;gap:10px;align-items:center;justify-content:space-between"><span class="sub" style="flex:1">'+(L.paused?'<b>LLM bots paused.</b> B, C, C0, lesson-writing and Telegram parsing use no credits; open trades still exit on their stop or target. Bots A and Q keep trading.':'LLM bots running (B, C, C0, lessons, Telegram parser).')+(L.forced?' <b>Forced by LLM_PAUSED on the server.</b>':'')+((L.savedCalls||L.prescreened)?' '+(L.savedCalls||0)+' calls avoided'+(L.prescreened?' ('+L.prescreened+' flat charts pre-screened)':'')+'.':'')+'</span><button data-llm="'+(L.paused?'resume':'pause')+'" style="min-height:34px">'+(L.paused?'Resume LLM bots':'Pause LLM bots')+'</button></div>';
-  if(!L.configured)warn+='<div class="warnbox"><b>LLM key missing.</b> Set <code>LLM_API_KEY</code> (OpenRouter key) in Render → Environment. Until then only the rule bot (A) trades; B, C, C0 sit idle. Nothing else is needed.</div>';
+  if(!L.configured)warn+='<div class="warnbox"><b>LLM key missing.</b> Set <code>LLM_API_KEY</code> (an NVIDIA NIM "nvapi-" key or an OpenRouter key) in Render → Environment. Until then only the rule bot (A) trades; B, C, C0 sit idle. Nothing else is needed.</div>';
   if(L.lastError&&L.configured)warn+='<div class="warnbox">Last LLM error: '+esc(L.lastError.msg)+' · '+ago(L.lastError.at)+'</div>';
   if(V.lastError)warn+='<div class="warnbox">Vault error: '+esc(V.lastError)+'</div>';
   if(!V.configured)warn+='<div class="sub" style="margin:4px 0">Vault off: set <code>VAULT_REPO</code> + <code>VAULT_TOKEN</code> to keep permanent notes and survive restarts.</div>';
@@ -127,8 +127,8 @@ var CHCOL={e20:'#2a78d6',e50:'#eb6834',sma:'#8e5bd0',bb:'#7d8794',vwap:'#c99700'
 (function(){   /* chart choices are a per-device convenience: remembered locally, defaults when storage is unavailable */
   var C=LAB.ch,p={};try{p=JSON.parse(localStorage.getItem('paperbot4:chart')||'{}')||{}}catch(e){}
   C.type=CHTYPE.some(function(x){return x[0]===p.type})?p.type:'candle';
-  if(['5m','15m','1h','1d'].indexOf(p.tf)>=0)C.tf=p.tf;
-  if(typeof p.sym==='string'&&/^[A-Za-z0-9^.=&_-]{1,30}$/.test(p.sym))C.sym=p.sym;
+  if(['1m','5m','15m','1h','1d'].indexOf(p.tf)>=0)C.tf=p.tf;
+  if(typeof p.sym==='string'&&/^[A-Za-z0-9^.=&_| -]{1,60}$/.test(p.sym))C.sym=p.sym;
   C.ind={ema:true,sma:false,bb:false,vwap:false,vol:true,rsi:false,macd:false,mk:true};
   Object.keys(C.ind).forEach(function(k){if(p.ind&&typeof p.ind[k]==='boolean')C.ind[k]=p.ind[k]});
   C.panel=false;C.full=false;
@@ -151,7 +151,7 @@ function chScaffold(){
   var C=LAB.ch;
   chDrop();chFull(false);
   $('#view').innerHTML='<div class="card chcard" id="chcard"><div class="chhide"><div class="sub" id="chinfo" style="margin-bottom:4px"></div><div id="chstrip" style="display:flex;gap:6px;overflow-x:auto;padding-bottom:6px"></div><div style="margin:2px 0"><input id="chsearch" type="search" autocomplete="off" placeholder="Search stocks, indices, crypto…" aria-label="Search symbols"><div id="chres" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px"></div></div></div>'+
-   '<div class="chbar"><span class="seg">'+['5m','15m','1h','1d'].map(function(t){return '<button data-chtf="'+t+'" class="'+(C.tf===t?'on':'')+'">'+t+'</button>'}).join('')+'</span><select id="chtype" aria-label="Chart type">'+CHTYPE.map(function(x){return '<option value="'+x[0]+'"'+(C.type===x[0]?' selected':'')+'>'+x[1]+'</option>'}).join('')+'</select><button id="chindbtn" aria-expanded="'+C.panel+'" class="'+(C.panel?'on':'')+'" aria-label="Indicators" title="Indicators">ƒx</button><button id="chfull" aria-label="Full screen" title="Full screen">⛶</button></div>'+
+   '<div class="chbar"><span class="seg">'+['1m','5m','15m','1h','1d'].map(function(t){return '<button data-chtf="'+t+'" class="'+(C.tf===t?'on':'')+'">'+t+'</button>'}).join('')+'</span><select id="chtype" aria-label="Chart type">'+CHTYPE.map(function(x){return '<option value="'+x[0]+'"'+(C.type===x[0]?' selected':'')+'>'+x[1]+'</option>'}).join('')+'</select><button id="chindbtn" aria-expanded="'+C.panel+'" class="'+(C.panel?'on':'')+'" aria-label="Indicators" title="Indicators">ƒx</button><button id="chfull" aria-label="Full screen" title="Full screen">⛶</button></div>'+
    '<div class="chpanel'+(C.panel?' on':'')+'" id="chpanel">'+CHIND.map(function(x){return '<button data-chind="'+x[0]+'" aria-pressed="'+C.ind[x[0]]+'" class="'+(C.ind[x[0]]?'on':'')+'">'+x[1]+'</button>'}).join('')+'</div>'+
    '<div class="chleg" id="chleg"></div><div class="lwc" id="chhost"></div>'+
    '<div class="sub chhide" style="margin-top:6px">Dashed lines: <b style="color:#d03b3b">stop</b> / <b style="color:#0ca30c">target</b> / entry of open bot trades. ▲▼ entries, ● exits (letter = bot). Times are IST. Free feeds can lag a few minutes.</div></div>';
@@ -182,7 +182,7 @@ function chCreate(host){
 /* put the current candles and indicators on the existing series (used by refreshes and by live ticks: keeps zoom and scroll) */
 function chDraw(){
   var C=LAB.ch,o=chObj;if(!o||!C.data)return;
-  var sh=19800,step={'5m':300,'15m':900,'1h':3600,'1d':86400}[C.tf],raw=C.data.candles,T=raw.map(function(c){return c.t+sh}),cl=raw.map(function(c){return c.c});
+  var sh=19800,step={'1m':60,'5m':300,'15m':900,'1h':3600,'1d':86400}[C.tf],raw=C.data.candles,T=raw.map(function(c){return c.t+sh}),cl=raw.map(function(c){return c.c});
   var shown=C.type==='heikin'?indHeikin(raw):raw;
   o.cd.setData(shown.map(function(c,i){return C.type==='line'||C.type==='area'?{time:T[i],value:c.c}:{time:T[i],open:c.o,high:c.h,low:c.l,close:c.c}}));
   var pts=function(a){return a.map(function(v,i){return v==null?{time:T[i]}:{time:T[i],value:v}})},V={};

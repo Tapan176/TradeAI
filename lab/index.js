@@ -7,7 +7,7 @@
  *   Q  quality   — NO LLM. Takes the rule bot's signals only after a written checklist passes (anti-chase, room-to-move, correlation cap, cost); every entry/skip is logged with its reasons
  *   D  telegram  — follows a Telegram channel's calls and scores their accuracy on live prices (tg.js)
  * Nothing here is investment advice. Paper money only. LLM output cannot be back-tested on past data (the model may remember it), so only forward results count. */
-const FEOD = require('./fnodata.js'), UNI = require('./universe.js'), CF = require('./cryptofeeds.js'), D = require('./data.js'), P = require('./paper.js'), LLM = require('./llm.js'), V = require('./vault.js'), TG = require('./tg.js');
+const FEOD = require('./fnodata.js'), UNI = require('./universe.js'), CF = require('./cryptofeeds.js'), D = require('./data.js'), P = require('./paper.js'), LLM = require('./llm.js'), V = require('./vault.js'), TG = require('./tg.js'), UPX = require('./upstox.js'), UPXF = require('./upstox-feed.js');
 const S = (() => { try { return require('../signals.js'); } catch (e) { return require('../../signals.js'); } })();
 const E = process.env, FNO = (() => { try { return require('../fno.js'); } catch (e) { try { return require('../../fno.js'); } catch (e2) { return null; } } })();
 const uniq = a => a.filter((x, i) => a.indexOf(x) === i);
@@ -375,16 +375,30 @@ function snapshot() {
     scan: Object.values(scan).map(s => ({ sym: s.sym, name: s.name, cur: s.cur, price: s.price, t: s.t, open: s.open, stale: s.stale, err: s.err, regime: s.f && s.f.regime, rsi: s.f && s.f.rsi, adx: s.f && s.f.adx, atrPct: s.f && s.f.atrPct, sig: s.sig, lib: s.f && s.f.lib })), decisions: st.decisions.slice(-80).reverse(), lessons: st.lessons.map(l => ({ id: l.id, status: l.status, claim: l.claim, cond: condText(l.cond), support: l.support, contra: l.contra, meanR: (l.support + l.contra) ? r2(l.sumR / (l.support + l.contra)) : null, expires: l.expires, retiredWhy: l.retiredWhy })), queue: tasks.length, queueKinds: tasks.reduce((o, t) => { o[t.kind] = (o[t.kind] || 0) + 1; return o; }, {}), uptimeMin: Math.round((Date.now() - st.started) / 60000) };
 }
 async function chart(sym, tf) {
-  tf = D.TF[tf] ? tf : '15m'; const meta = D.inst(sym), r = await D.candles(sym, tf, tf === '1d' ? 60000 : 20000), sh = meta.sess === 'IN' ? 19800 : 0;
+  tf = D.TF[tf] ? tf : '15m'; const meta = D.inst(sym), r = await D.chartHistory(sym, tf), sh = meta.sess === 'IN' || meta.sess === 'MCX' ? 19800 : 0;
+  if (r.key) { watched.set(sym, { key: r.key, at: Date.now() }); UPXF.subscribe([r.key], { ttl: 15 * 60e3 }); }   // live price for the chart being viewed
   const markers = []; BOTS.forEach(id => { st.bots[id].trades.filter(t => t.sym === sym).slice(-60).forEach(t => { markers.push({ t: t.openT, bot: id, kind: 'in', side: t.side, px: t.entry }); markers.push({ t: t.closeT, bot: id, kind: 'out', side: t.side, px: t.exit, r: t.r }); }); st.bots[id].pos.filter(p => p.sym === sym).forEach(p => markers.push({ t: p.openT, bot: id, kind: 'in', side: p.side > 0 ? 'LONG' : 'SHORT', px: p.entry })); });
   const lines = []; BOTS.forEach(id => st.bots[id].pos.filter(p => p.sym === sym).forEach(p => { lines.push({ bot: id, kind: 'entry', px: p.entry }); lines.push({ bot: id, kind: 'stop', px: p.stop }); if (p.target) lines.push({ bot: id, kind: 'target', px: p.target }); }));
-  return { sym, name: meta.name, cur: meta.cur, tf, shift: sh, src: r.src, candles: r.candles.slice(-500), markers, lines, open: D.sessionOpen(meta), now: Date.now() };
+  return { sym, name: meta.name, cur: meta.cur, tf, shift: sh, src: r.src, candles: r.candles.slice(-2500), markers, lines, open: D.sessionOpen(meta), now: Date.now() };
 }
+/* the nearest MCX futures (live through Upstox) join the watchlist and the chart strip */
+const mcxSyms = () => (UPX.configured() ? UPX.mcxFront(['GOLD', 'SILVER', 'CRUDEOIL', 'NATURALGAS', 'COPPER']).map(i => i.key) : []);
+const watchSyms = () => SYMS.concat(EXTRA.filter(x => SYMS.indexOf(x) < 0), mcxSyms());
 async function prices() {
-  const list = SYMS.concat(EXTRA.filter(x => SYMS.indexOf(x) < 0)); const out = await Promise.all(list.map(s => D.quote(s, SYMS.indexOf(s) < 0).catch(() => null)));
+  const list = watchSyms(); const out = await Promise.all(list.map(s => D.quote(s, SYMS.indexOf(s) < 0).catch(() => null)));
   return out.map((q, i) => q || { sym: list[i], name: D.inst(list[i]).name, err: true });
 }
-const chartSymbols = () => SYMS.concat(EXTRA.filter(x => SYMS.indexOf(x) < 0)).map(s => ({ sym: s, name: D.inst(s).name, lab: SYMS.indexOf(s) >= 0 }));
+const chartSymbols = () => watchSyms().map(s => ({ sym: s, name: D.inst(s).name, lab: SYMS.indexOf(s) >= 0 }));
+const watched = new Map();   // chart symbols with an Upstox key that someone looked at recently
+const isIN = s => /\.NS$|^\^(NSE|BSE|CNX)/.test(s);
+/* keys the live stream should always carry for the lab: its Indian symbols and the MCX watchlist */
+const streamKeys = () => SYMS.filter(isIN).map(s => UPX.keyFor(s)).concat(mcxSyms()).filter(Boolean);
+function indianLive() {   // copy the stream's prices into the live price map used for display and manual exits
+  const now = Date.now(), put = (sym, key) => { const q = key && UPXF.fresh(key, 120000); if (q) mem.live[sym] = { p: q.ltp, src: 'upstox', t: now }; };
+  SYMS.filter(isIN).forEach(s => put(s, UPX.keyFor(s)));
+  mcxSyms().forEach(k => put(k, k));
+  watched.forEach((w, sym) => { if (now - w.at > 15 * 60e3) watched.delete(sym); else put(sym, w.key); });
+}
 async function flushNow() { vaultSync(); const r = await V.flush('Manual lab sync'); await save(); return r; }
 
 
@@ -407,6 +421,7 @@ function ledger(perBot) {
 /* ---------- live display prices (never used for trading decisions: bots still trade on closed bars) ---------- */
 function pxl() { const o = Object.assign({}, mem.px), now = Date.now(); Object.keys(mem.live).forEach(k => { if (now - mem.live[k].t < 30000) o[k] = mem.live[k].p; }); return o; }
 async function liveTick() {
+  indianLive();
   if (mem.liveBusy || Date.now() - mem.liveAt < 2500) return; mem.liveBusy = true;
   try { const r = await CF.ticks(SYMS.filter(x => /-USD$/.test(x))), t = Date.now(); Object.keys(r).forEach(k => { mem.live[k] = { p: r[k].p, src: r[k].src, t }; }); mem.liveAt = t; }
   catch (e) { /* keep last values */ } finally { mem.liveBusy = false; }
@@ -437,4 +452,4 @@ function funds() {
   return out;
 }
 const universe = () => Object.assign(UNI.overview(SYMS, SYMS.concat(EXTRA)), { lab: SYMS, charts: EXTRA });
-module.exports = { saveNow: save, closeOne, ledger, universe, universeSearch: UNI.search, fnoEod: async () => { await FEOD.refresh(); return FEOD.eod(); }, fnoDebug: FEOD.debug, fnoRefresh: () => FEOD.refresh(true), qChecks, setLLMPaused, setCfg, cfgInfo, start, tick, snapshot, funds, liveTick, liveLite, chart, prices, chartSymbols, addSignal, shutdown, flushNow, features, ruleSignal, cleanCond, matches, state: st, tasks, TGparse: TG.parseRule };
+module.exports = { streamKeys, saveNow: save, closeOne, ledger, universe, universeSearch: UNI.search, fnoEod: async () => { await FEOD.refresh(); return FEOD.eod(); }, fnoDebug: FEOD.debug, fnoRefresh: () => FEOD.refresh(true), qChecks, setLLMPaused, setCfg, cfgInfo, start, tick, snapshot, funds, liveTick, liveLite, chart, prices, chartSymbols, addSignal, shutdown, flushNow, features, ruleSignal, cleanCond, matches, state: st, tasks, TGparse: TG.parseRule };

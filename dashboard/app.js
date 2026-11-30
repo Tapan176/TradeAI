@@ -68,14 +68,15 @@ if(SERVER){[['acct','Account'],['activity','Activity']].forEach(function(x){if(!
 TABICON.bots='✦';
 var APPREADY,APP={mk:'ALL',chmk:'ALL',navStarted:false};
 /* nav groups: bottom bar shows the group; the sub-strip under the app bar moves between its pages */
-var GROUPS=[{id:'home',label:'Home',ic:'home',tabs:['home']},{id:'orders',label:'Trades',ic:'trades',tabs:['activity']},{id:'bots',label:'Accounts',ic:'bots',tabs:['bots','lab'],also:['bot','acct','funds','overview']},{id:'markets',label:'Charts',ic:'charts',tabs:['charts']}];
+var GROUPS=[{id:'home',label:'Home',ic:'home',tabs:['home']},{id:'orders',label:'Trades',ic:'trades',tabs:['activity']},{id:'bots',label:'Accounts',ic:'bots',tabs:['bots','lab'],also:['bot','acct','funds','overview']},{id:'markets',label:'Charts',ic:'charts',tabs:['charts','chain']}];
 function grpOf(tab){for(var i=0;i<GROUPS.length;i++)if(GROUPS[i].tabs.indexOf(tab)>=0||(GROUPS[i].also||[]).indexOf(tab)>=0)return GROUPS[i];return null}
-var TABNAME={home:'Home',charts:'Charts',market:'Segment charts',setups:'Setups',bots:'Accounts',acct:'Account',activity:'Trades',funds:'Funds',lab:'AI Lab',bot:'Bot page',overview:'Segment detail',strategies:'Strategies',trades:'Paper-book search & CSV',bt:'Backtest',system:'System'};
+var TABNAME={home:'Home',charts:'Charts',chain:'Option chain',market:'Segment charts',setups:'Setups',bots:'Accounts',acct:'Account',activity:'Trades',funds:'Funds',lab:'AI Lab',bot:'Bot page',overview:'Segment detail',strategies:'Strategies',trades:'Paper-book search & CSV',bt:'Backtest',system:'System'};
+if(!TABS.some(function(t){return t[0]==='chain'}))TABS.push(['chain','Option chain']);
 TABS.forEach(function(t){if(TABNAME[t[0]])t[1]=TABNAME[t[0]]});
 function renderTabs(){
   if(!APPREADY)return;
   if(window.SB&&SB.open)sbClose();
-  var TORD=['home','bots','lab','activity','trades','charts','market','setups','strategies','overview','funds','bt','system'];
+  var TORD=['home','bots','lab','activity','trades','charts','chain','market','setups','strategies','overview','funds','bt','system'];
   $('#tabs').innerHTML=TABS.filter(function(t){return t[0]!=='bot'&&t[0]!=='acct'}).sort(function(a,b){var x=TORD.indexOf(a[0]),y=TORD.indexOf(b[0]);return (x<0?99:x)-(y<0?99:y)}).map(function(t){return '<button data-tab="'+t[0]+'" class="'+(ui.tab===t[0]?'on':'')+'">'+t[1]+'</button>'}).join('');
   var g=grpOf(ui.tab);
   var nav=GROUPS.map(function(x){return '<button data-tab="'+x.tabs[0]+'" class="'+(g===x?'on':'')+'" aria-label="'+x.label+'"'+(g===x?' aria-current="page"':'')+'>'+ico(x.ic)+x.label+'</button>'}).join('')+'<button data-more="1" class="'+(g?'':'on')+'" aria-label="More">'+ico('more')+'More</button>';
@@ -85,7 +86,7 @@ function renderTabs(){
   document.title='PaperBot · '+((TABS.filter(function(x){return x[0]===ui.tab})[0]||[0,''])[1]);
   if(window.abUpdate)abUpdate();
 }
-function proTab(){var cc=$('#ctrl');if(cc)cc.style.display='none';if(ui.tab==='home')homeTab();else if(ui.tab==='bt')btTab();else if(ui.tab==='bots')botsTab();else if(ui.tab==='funds')fundsTab();else if(ui.tab==='acct')acctTab();else if(ui.tab==='activity')actTab()}
+function proTab(){var cc=$('#ctrl');if(cc)cc.style.display='none';if(ui.tab==='home')homeTab();else if(ui.tab==='bt')btTab();else if(ui.tab==='bots')botsTab();else if(ui.tab==='funds')fundsTab();else if(ui.tab==='acct')acctTab();else if(ui.tab==='activity')actTab();else if(ui.tab==='chain')chainTab()}
 
 /* ---------- app bar status: connection + market state (broker style) ---------- */
 function abUpdate(){
@@ -115,6 +116,7 @@ function moreSheet(){
     moreItem('market','Segment charts','Paper-book candles, regimes and signals','market')+
     moreItem('trades','Search & export','Filter and download paper-book trades as CSV','trades')+
     moreItem('strategies','Strategies','Strategy registry and scores','strategies')+
+    moreItem('chain','Option chain','Index and stock options: live price, open interest, IV and greeks','charts')+
     moreItem('setups','Trade ideas','What the scanner likes right now','setups')+
     '<button id="m_search"><span class="ic">'+ico('search')+'</span><span><b>Search</b><small>Jump to a tab, market or chart</small></span></button>'+
     '<button id="m_refresh"><span class="ic">'+ico('refresh')+'</span><span><b>Refresh data</b><small>Re-fetch everything now</small></span></button>'+
@@ -362,7 +364,7 @@ function overlayPx(){var lv=LAB.live;if(!lv||!LAB.px)return;LAB.px.forEach(funct
 /* move the forming candle with the live price so the chart ticks between server refreshes */
 function chApplyLive(){
   var C=LAB.ch,lv=LAB.live&&LAB.live[C.sym];if(!lv||!C.data||!C.data.candles||!C.data.candles.length)return;
-  var step={'5m':300,'15m':900,'1h':3600,'1d':86400}[C.tf];if(!step)return;
+  var step={'1m':60,'5m':300,'15m':900,'1h':3600,'1d':86400}[C.tf];if(!step)return;
   var bt=Math.floor(Date.now()/1000/step)*step,cs=C.data.candles,last=cs[cs.length-1],p=lv.p;
   if(last.t===bt){last.c=p;if(p>last.h)last.h=p;if(p<last.l)last.l=p}
   else if(last.t<bt&&bt-last.t<=step*2){last=cs[cs.push({t:bt,o:last.c,h:Math.max(last.c,p),l:Math.min(last.c,p),c:p,v:0})-1]}
@@ -448,7 +450,7 @@ function sbHtml(){
    '<div id="sbsum">'+sbSummary()+'</div><div id="sbllm" style="padding:6px 8px 0">'+sbLLM()+'</div>'+
    '<nav class="sbs" aria-label="Menu">'+
    '<h4>Portfolio</h4>'+sbItem('bots','Accounts','bots')+sbItem('activity','Activity · positions','trades',np)+sbItem('trades','Order history','trades')+sbItem('funds','Funds breakdown','overview')+
-   '<h4>Trade</h4>'+sbItem('home','Home','home')+sbItem('charts','Charts','charts')+sbItem('market','Segments','market')+sbItem('setups','Setups','setups')+
+   '<h4>Trade</h4>'+sbItem('home','Home','home')+sbItem('charts','Charts','charts')+sbItem('market','Segments','market')+sbItem('chain','Option chain','charts')+sbItem('setups','Setups','setups')+
    '<h4>Bots</h4>'+sbItem('lab','AI Lab','lab')+sbItem('strategies','Strategies','strategies')+sbItem('bt','Backtest','bt')+
    '<h4>Tools</h4>'+sbAct('search','Search','search')+sbAct('refresh','Refresh data','refresh')+sbAct('theme','Switch theme','theme')+(canInst?sbAct('install','Install app','install'):'')+sbItem('system','System &amp; feeds','system')+
    '</nav><div class="sbf" id="sbfoot">'+sbFoot()+'</div>'}
@@ -699,6 +701,63 @@ function bpSettings(L,b){
 /* ================= Trades: every open position and closed trade of every account, with a full detail sheet ================= */
 var LED={d:null,at:0,busy:false,err:null,open:null,limit:60};
 try{APP.actk=localStorage.getItem('paperbot4:actk')||'open'}catch(e){APP.actk='open'}
+/* ---------- Option chain (Upstox): live prices, open interest, IV and greeks ---------- */
+var CHN={u:'NIFTY',e:'',view:'oi',all:false,d:null,err:null,at:0,busy:false,want:'',scrolled:''};
+try{var cp=JSON.parse(localStorage.getItem('paperbot4:chain')||'{}');if(typeof cp.u==='string'&&/^[A-Z0-9&-]{1,20}$/.test(cp.u))CHN.u=cp.u;if(cp.view==='greeks')CHN.view='greeks'}catch(e){}
+(function(){var s=document.createElement('style');s.textContent=['.ocbar{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}.ocbar select,.ocbar input,.ocbar button{min-height:40px;font:inherit;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);padding:6px 10px}.ocbar input{width:110px;text-transform:uppercase;font-size:16px}.ocbar input::placeholder{text-transform:none}.ocbar button.on{background:var(--chip);border-color:var(--ink2)}',
+'.octw{overflow:auto;max-height:70vh;border:1px solid var(--line);border-radius:12px}.oct{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:12.5px}.oct th{position:sticky;top:0;background:var(--surface,var(--bg));color:var(--ink2);font-weight:600;font-size:11px;padding:7px 4px;text-align:right;z-index:1}.oct td{padding:7px 4px;text-align:right;border-top:1px solid var(--line);white-space:nowrap}.oct .k{text-align:center;font-weight:700;background:var(--chip)}.oct td small{display:block;font-size:10.5px;color:var(--ink2)}.oct td.itm{background:color-mix(in srgb,var(--ink2) 10%,transparent)}.oct tr.atm td{border-top:2px solid #22d3ee}.oct td[data-ock]{cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}'].join('');document.head.appendChild(s)})();
+function ocSave(){try{localStorage.setItem('paperbot4:chain',JSON.stringify({u:CHN.u,view:CHN.view}))}catch(e){}}
+function ocLoad(force){
+  var want=CHN.u+'|'+CHN.e+'|'+CHN.all;if(CHN.busy||(!force&&CHN.want===want&&Date.now()-CHN.at<3000))return;CHN.busy=true;CHN.want=want;
+  fetch('/api/optionchain?u='+encodeURIComponent(CHN.u)+'&e='+CHN.e+(CHN.all?'&all=1':''),{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
+    CHN.busy=false;CHN.at=Date.now();if(want!==CHN.u+'|'+CHN.e+'|'+CHN.all)return ocLoad(true);
+    if(j.error){CHN.err=j.error;if(CHN.d&&CHN.d.underlying!==CHN.u)CHN.d=null}else{CHN.err=null;CHN.d=j}if(ui.tab==='chain')ocPaint()
+  }).catch(function(){CHN.busy=false;CHN.at=Date.now();CHN.err='No reply from the server.';if(ui.tab==='chain')ocPaint()});
+}
+function ocQty(v){return !v?'–':v>=1e7?(v/1e7).toFixed(2)+'Cr':v>=1e5?(v/1e5).toFixed(1)+'L':v>=1e3?(v/1e3).toFixed(1)+'k':String(Math.round(v))}
+function ocCell(side,kind,itm){
+  var c=itm?' class="itm"':'';if(!side)return '<td'+c+'>–</td>';
+  if(kind==='ltp'){var chg=side.prevClose?side.ltp/side.prevClose-1:null;return '<td'+c+(side.key?' data-ock="'+esc(side.key)+'" title="Open chart"':'')+'><b>'+num(side.ltp,2)+'</b>'+(chg==null?'':'<small class="'+(chg>0?'pos2':chg<0?'neg2':'')+'">'+(chg>0?'+':'')+(chg*100).toFixed(1)+'%</small>')+'</td>'}
+  if(kind==='oi'){var d=side.oi-side.prevOi;return '<td'+c+'>'+ocQty(side.oi)+(side.prevOi?'<small class="'+(d>0?'pos2':d<0?'neg2':'')+'">'+(d>0?'+':d<0?'−':'')+ocQty(Math.abs(d))+'</small>':'')+'</td>'}
+  if(kind==='iv')return '<td'+c+'>'+(side.iv?side.iv.toFixed(1):'–')+'</td>';
+  var v=side[kind];return '<td'+c+'>'+(v?v.toFixed(kind==='gamma'?4:2):'–')+'</td>';
+}
+function ocPaint(){
+  var el=$('#ocroot');if(!el)return;var d=CHN.d&&CHN.d.underlying===CHN.u?CHN.d:null,ae=document.activeElement;
+  if(ae&&el.contains(ae)&&/INPUT|SELECT/.test(ae.tagName)&&el.firstElementChild)return;
+  var unds=(d&&d.underlyings)||['NIFTY','BANKNIFTY','FINNIFTY','MIDCPNIFTY','SENSEX'],custom=unds.indexOf(CHN.u)<0;
+  var opt=function(v,l,sel){return '<option value="'+esc(v)+'"'+(sel?' selected':'')+'>'+esc(l)+'</option>'};
+  var h='<div class="card"><h2>Option chain</h2><div class="ocbar"><select id="ocu" aria-label="Underlying">'+unds.map(function(u){return opt(u,u,u===CHN.u)}).join('')+(custom?opt(CHN.u,CHN.u,true):'')+'</select>'+
+    '<select id="oce" aria-label="Expiry">'+(d?d.expiries.map(function(e){return opt(e,e,e===d.expiry)}).join(''):opt('','expiry',true))+'</select>'+
+    '<input id="ocs" placeholder="Stock" maxlength="20" aria-label="Stock symbol"><button data-ocgo="1">Show</button>'+
+    '<button data-ocv="oi" class="'+(CHN.view==='oi'?'on':'')+'">Price & OI</button><button data-ocv="greeks" class="'+(CHN.view==='greeks'?'on':'')+'">Greeks</button><button data-ocall="1" class="'+(CHN.all?'on':'')+'">All strikes</button></div>';
+  if(CHN.err)h+='<div class="warnbox">'+esc(CHN.err)+'</div>';
+  if(!d)h+=CHN.err?'':'<div class="skel" style="height:260px"></div>';
+  else{
+    var g=CHN.view==='greeks',cols=g?['vega','theta','delta','ltp']:['oi','iv','ltp'],pcols=cols.slice().reverse(),name={oi:'OI',iv:'IV',ltp:'LTP',delta:'Delta',theta:'Theta',vega:'Vega'};
+    var atm=null;d.rows.forEach(function(r){if(atm==null||Math.abs(r.k-d.spot)<Math.abs(atm-d.spot))atm=r.k});
+    h+='<div class="sub" style="margin-bottom:6px">Spot <b>'+num(d.spot,2)+'</b> · expiry '+esc(d.expiry)+(d.pcr!=null?' · put/call OI '+d.pcr.toFixed(2):'')+' · '+(d.marketOpen?'live, updated ':'market closed, last prices as of ')+new Date(d.at).toLocaleTimeString('en-IN',{hour12:false})+'</div>';
+    h+='<div class="octw" id="octw"><table class="oct"><thead><tr>'+cols.map(function(c){return '<th>CE '+name[c]+'</th>'}).join('')+'<th style="text-align:center">Strike</th>'+pcols.map(function(c){return '<th>PE '+name[c]+'</th>'}).join('')+'</tr></thead><tbody>'+
+      d.rows.map(function(r){return '<tr'+(r.k===atm?' class="atm" id="ocatm"':'')+'>'+cols.map(function(c){return ocCell(r.ce,c,r.k<d.spot)}).join('')+'<td class="k">'+num(r.k,0)+'</td>'+pcols.map(function(c){return ocCell(r.pe,c,r.k>d.spot)}).join('')+'</tr>'}).join('')+'</tbody></table></div>'+
+      '<div class="hint" style="margin-top:6px">Showing '+d.rows.length+' of '+d.totalStrikes+' strikes. CE = call, PE = put; shaded cells are in the money. Tap a price to open its chart. Source: Upstox.</div>';
+  }
+  h+='</div>';
+  var w=$('#octw'),keep=w?[w.scrollTop,w.scrollLeft]:null;
+  if(el.__h===h&&el.firstElementChild)return;el.__h=h;el.innerHTML=h;
+  var w2=$('#octw');if(!w2)return;var view=CHN.u+'|'+(d&&d.expiry)+'|'+CHN.view+'|'+CHN.all;
+  if(CHN.scrolled!==view){CHN.scrolled=view;var a=$('#ocatm');if(a)w2.scrollTop=Math.max(0,a.offsetTop-w2.clientHeight/2)}else if(keep){w2.scrollTop=keep[0];w2.scrollLeft=keep[1]}
+}
+function chainTab(){if(!$('#ocroot')){$('#view').innerHTML='<div id="ocroot"></div>';CHN.scrolled='';ocPaint()}ocLoad(false)}
+setInterval(function(){if(ui.tab==='chain'&&!document.hidden)ocLoad(false)},1500);
+function ocPick(u){u=String(u||'').trim().toUpperCase();if(!u)return;CHN.u=u;CHN.e='';CHN.d=null;CHN.err=null;ocSave();ocPaint();ocLoad(true)}
+document.addEventListener('change',function(e){var t=e.target;if(!t)return;if(t.id==='ocu'){t.blur();ocPick(t.value)}else if(t.id==='oce'){CHN.e=t.value;t.blur();ocLoad(true)}});
+document.addEventListener('keydown',function(e){if(e.target&&e.target.id==='ocs'&&e.key==='Enter'){var v=e.target.value;e.target.blur();ocPick(v)}});
+document.addEventListener('click',function(e){var t=e.target,x;if(!t.closest||ui.tab!=='chain')return;
+  if(t.closest('[data-ocgo]')){var i=$('#ocs');if(i&&i.value){var v=i.value;i.blur();ocPick(v)}return}
+  if((x=t.closest('[data-ocv]'))){CHN.view=x.getAttribute('data-ocv');ocSave();ocPaint();return}
+  if(t.closest('[data-ocall]')){CHN.all=!CHN.all;ocLoad(true);return}
+  if((x=t.closest('[data-ock]'))){LAB.ch.sym=x.getAttribute('data-ock');LAB.ch.data=null;goTab('charts');try{chLoad(true)}catch(er){}}
+});
 APP.tacct='ALL';APP.tq='';
 function ledLoad(force){
   /* the whole list is large: while the live stream carries prices, reload it only now and then (or when a position opens or closes) */

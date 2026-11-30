@@ -9,13 +9,14 @@ async function jget(url, ms) {
   const c = new AbortController(), t = setTimeout(() => c.abort(), ms || 12000);
   try { const r = await fetch(url, { headers: UA, signal: c.signal }); if (!r.ok) throw new Error(url.split('/')[2] + ' HTTP ' + r.status); return await r.json(); } finally { clearTimeout(t); }
 }
-const TF = { '5m': { y: '5m', r: '5d', cb: 300, ks: 5, s: 300 }, '15m': { y: '15m', r: '10d', cb: 900, ks: 15, s: 900 }, '1h': { y: '60m', r: '1mo', cb: 3600, ks: 60, s: 3600 }, '1d': { y: '1d', r: '1y', cb: 86400, ks: 1440, s: 86400 } };
+const TF = { '1m': { y: '1m', r: '1d', cb: 60, ks: 1, s: 60 }, '5m': { y: '5m', r: '5d', cb: 300, ks: 5, s: 300 }, '15m': { y: '15m', r: '10d', cb: 900, ks: 15, s: 900 }, '1h': { y: '60m', r: '1mo', cb: 3600, ks: 60, s: 3600 }, '1d': { y: '1d', r: '1y', cb: 86400, ks: 1440, s: 86400 } };
 const KRAKEN = { 'BTC-USD': 'XBTUSD', 'ETH-USD': 'ETHUSD', 'SOL-USD': 'SOLUSD', 'XRP-USD': 'XRPUSD', 'DOGE-USD': 'DOGEUSD' };
 const NAMES = { '^DJI': 'Dow Jones', '^RUT': 'Russell 2000', '^FTSE': 'FTSE 100', '^GDAXI': 'DAX', '^HSI': 'Hang Seng', 'EURUSD=X': 'EUR/USD', 'NIFTYBEES.NS': 'Nifty BeES', 'GOLDBEES.NS': 'Gold BeES', 'AAPL': 'Apple', 'NVDA': 'Nvidia', 'SPY': 'S&P 500 ETF', 'DOGE-USD': 'Dogecoin', 'ICICIBANK.NS': 'ICICI Bank', 'TCS.NS': 'TCS', 'INFY.NS': 'Infosys', 'SBIN.NS': 'SBI',  '^NSEI': 'NIFTY 50', '^NSEBANK': 'BANK NIFTY', '^BSESN': 'SENSEX', '^CNXIT': 'NIFTY IT', 'BTC-USD': 'Bitcoin', 'ETH-USD': 'Ethereum', 'SOL-USD': 'Solana', 'XRP-USD': 'XRP', 'DOGE-USD': 'Dogecoin', 'ADA-USD': 'Cardano', 'AVAX-USD': 'Avalanche', 'LINK-USD': 'Chainlink', 'GC=F': 'Gold', 'SI=F': 'Silver', 'HG=F': 'Copper', 'CL=F': 'WTI crude', 'BZ=F': 'Brent crude', 'NG=F': 'Natural gas', 'INR=X': 'USD/INR', 'EURUSD=X': 'EUR/USD', 'GBPUSD=X': 'GBP/USD', 'USDJPY=X': 'USD/JPY', 'DX-Y.NYB': 'Dollar index', '^GSPC': 'S&P 500', '^IXIC': 'Nasdaq', '^DJI': 'Dow Jones', '^N225': 'Nikkei 225', '^FTSE': 'FTSE 100', '^GDAXI': 'DAX', '^HSI': 'Hang Seng', 'GOLDBEES.NS': 'Gold BeES' };
 
 /* instrument metadata: which book/session an instrument trades in */
 function inst(sym) {
   const s = String(sym).trim();
+  if (s.includes('|')) { const m = UPX.meta(s), mcx = /^MCX/.test(s); return { sym: s, name: m ? (m.kind === 'stock' || m.kind === 'index' ? m.name : m.sym) : s.split('|')[1], src: 'upstox', cur: '₹', book: 'OTHER', sess: mcx ? 'MCX' : 'IN', tz: 'Asia/Kolkata' }; }   // Upstox instrument key (chart and search only; the lab bots do not trade these)
   if (/-USD$/.test(s)) return { sym: s, name: NAMES[s] || s.replace('-USD', ''), src: 'coinbase', cur: '$', book: 'CRYPTO', sess: '24x7', tz: 'UTC' };
   if (/^\^(NSE|BSE|CNX)/.test(s) || /\.NS$/.test(s) || /\.BO$/.test(s)) return { sym: s, name: NAMES[s] || s.replace(/\.(NS|BO)$/, ''), src: 'yahoo', cur: '₹', book: 'IN', sess: 'IN', tz: 'Asia/Kolkata' };
   return { sym: s, name: NAMES[s] || s, src: 'yahoo', cur: /=X$/.test(s) ? '' : '$', book: 'OTHER', sess: 'UTC5', tz: 'UTC' };
@@ -25,6 +26,7 @@ function istParts(ms) { const d = new Date((ms || Date.now()) + 5.5 * 3600e3); r
 function sessionOpen(meta, ms) {
   if (meta.sess === '24x7') return true;
   if (meta.sess === 'IN') { const t = istParts(ms); return t.day >= 1 && t.day <= 5 && t.mins >= 555 && t.mins <= 930; }
+  if (meta.sess === 'MCX') { const t = istParts(ms); return t.day >= 1 && t.day <= 5 && t.mins >= 540 && t.mins <= 1410; }   // 09:00-23:30 IST
   const d = new Date(ms || Date.now()); return d.getUTCDay() >= 1 && d.getUTCDay() <= 5;
 }
 function minsToClose(meta, ms) { if (meta.sess !== 'IN') return 1e9; const t = istParts(ms); return 930 - t.mins; }
@@ -78,7 +80,7 @@ function cached(key, ttl, fn) { const c = cache.get(key), now = Date.now(); if (
 /* Upstox is the primary source for Indian instruments when UPSTOX_TOKEN is set (exchange data, no Yahoo rate limits). Historical part cached; only today's intraday call repeats. */
 let UPXERR = null; const upxHist = new Map();
 async function upxRecent(sym, tf) {
-  const key = UPX.keyFor(sym), M = { '5m': ['minutes', 5, 6], '15m': ['minutes', 15, 12], '1h': ['hours', 1, 45], '1d': ['days', 1, 400] }[tf], ck = key + '|' + tf, c = upxHist.get(ck), now = Date.now();
+  const key = UPX.keyFor(sym), M = { '1m': ['minutes', 1, 3], '5m': ['minutes', 5, 6], '15m': ['minutes', 15, 12], '1h': ['hours', 1, 45], '1d': ['days', 1, 400] }[tf], ck = key + '|' + tf, c = upxHist.get(ck), now = Date.now();
   let hist; if (c && now - c.at < (tf === '1d' ? 3600e3 : 600e3)) hist = c.cs; else { hist = await UPX.candlesRange(key, M[0], M[1], now - M[2] * 86400e3, now - 86400e3); upxHist.set(ck, { at: now, cs: hist }); }
   let today = []; try { today = await UPX.intradayToday(key, tf === '1d' ? 'days' : M[0], M[1]); } catch (e) { /* closed / holiday */ }
   const seen = new Set(); return hist.concat(today).sort((a, b) => a.t - b.t).filter(b => !seen.has(b.t) && seen.add(b.t));
@@ -100,12 +102,20 @@ async function krakenCandles(sym, tf) {
   const j = await jget('https://api.kraken.com/0/public/OHLC?pair=' + p + '&interval=' + T.ks, 12000), k = Object.keys(j.result).find(x => x !== 'last');
   return { candles: j.result[k].map(r => ({ t: +r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[6] })), meta: {} };
 }
+/* chart history: Upstox gives Indian instruments much longer history than the bots' recent window */
+async function chartHistory(sym, tf) {
+  tf = TF[tf] ? tf : '15m'; const m = inst(sym), key = m.src === 'upstox' ? sym : m.book === 'IN' && UPX.configured() ? UPX.keyFor(sym) : null;
+  if (key) { try { const cs = await UPX.chartCandles(key, tf); if (cs.length) return { candles: cs, meta: {}, src: 'upstox', tf, key }; } catch (e) { UPXERR = e.message; if (m.src === 'upstox') throw e; } }
+  if (m.src === 'upstox') throw new Error('no candles for this instrument');
+  return Object.assign(await candles(sym, tf, tf === '1d' ? 60000 : 20000), { key: null });
+}
 /* candles(sym, tf) -> { candles:[{t,o,h,l,c,v}], meta, src } ; the last candle may be still forming (see closedCount) */
 async function candles(sym, tf, ttlMs) {
   tf = TF[tf] ? tf : '15m'; const m = inst(sym);
   return cached(sym + '|' + tf, ttlMs == null ? 25000 : ttlMs, async () => {
     let r, src = m.src;
     if (m.src === 'coinbase') { try { const x = await CF.candles(sym, tf); r = { candles: x.candles, meta: {} }; src = x.src; } catch (e) { r = await yahooCandles(sym, tf); src = 'yahoo'; } }
+    else if (m.src === 'upstox') { r = { candles: await upxRecent(sym, tf), meta: {} }; src = 'upstox'; }
     else if (m.book === 'IN' && UPX.configured() && UPX.keyFor(sym)) { try { const cs = await upxRecent(sym, tf); if (cs.length < 20) throw new Error('too few Upstox candles'); r = { candles: cs, meta: {} }; src = 'upstox'; } catch (e) { UPXERR = e.message; r = await yahooCandles(sym, tf); src = 'yahoo'; } }
     else r = await yahooCandles(sym, tf);
     return { candles: r.candles, meta: r.meta, src, tf };
@@ -143,4 +153,4 @@ async function quote(sym, slow) {   // slow = chart-only symbols: longer cache s
   }
   return { sym, name: m.name, cur: m.cur, price: last.c, prev, chg: prev ? last.c / prev - 1 : null, t: last.t, open: sessionOpen(m) };
 }
-module.exports = { upxErr, ygate, ygStatus, history15, sleep, inst, candles, closedBars, quote, sessionOpen, minsToClose, istParts, TF, NAMES };
+module.exports = { chartHistory, upxErr, ygate, ygStatus, history15, sleep, inst, candles, closedBars, quote, sessionOpen, minsToClose, istParts, TF, NAMES };

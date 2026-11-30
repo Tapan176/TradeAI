@@ -58,18 +58,54 @@ async function loadInstruments() {
     const r = await fetch((E.UPSTOX_ASSETS || 'https://assets.upstox.com') + '/market-quote/instruments/exchange/NSE.json.gz', { headers: { 'User-Agent': 'paperbot/1.0' } });
     if (!r.ok) throw new Error('instrument master HTTP ' + r.status);
     const arr = JSON.parse(zlib.gunzipSync(Buffer.from(await r.arrayBuffer())).toString('utf8')); let n = 0;
+    const list = [];
     arr.forEach(x => {
-      if (x.segment === 'NSE_INDEX') { NAME2KEY[norm(x.name)] = x.instrument_key; n++; }
-      else if (x.segment === 'NSE_EQ' && (x.instrument_type === 'EQ' || !x.instrument_type)) { SYM2KEY[String(x.trading_symbol).toUpperCase()] = x.instrument_key; n++; }
+      if (x.segment === 'NSE_INDEX') { NAME2KEY[norm(x.name)] = x.instrument_key; n++; list.push(entry(x, 'index')); }
+      else if (x.segment === 'NSE_EQ' && (x.instrument_type === 'EQ' || !x.instrument_type)) { SYM2KEY[String(x.trading_symbol).toUpperCase()] = x.instrument_key; n++; list.push(entry(x, 'stock')); }
+      else if (x.segment === 'NSE_FO' && x.instrument_type === 'FUT') list.push(entry(x, 'future'));
     });
     Object.keys(NAME2KEY).forEach(k => { IDX[k] = NAME2KEY[k]; });
     Object.keys(ALIAS).forEach(want => { if (IDX[want] && IDX[want] !== FALLBACK_IDX[want]) return; for (const a of ALIAS[want]) if (NAME2KEY[a]) { IDX[want] = NAME2KEY[a]; break; } });
-    S.instAt = Date.now(); S.instCount = n; S.instErr = null; return true;
+    setList('nse', list.concat([{ key: 'BSE_INDEX|SENSEX', sym: 'SENSEX', name: 'SENSEX', seg: 'BSE_INDEX', kind: 'index', expiry: null }]));
+    S.instAt = Date.now(); S.instCount = n; S.instErr = null;
+    try {   // commodities (MCX futures): optional, never blocks the NSE list
+      const rm = await fetch((E.UPSTOX_ASSETS || 'https://assets.upstox.com') + '/market-quote/instruments/exchange/MCX.json.gz', { headers: { 'User-Agent': 'paperbot/1.0' } });
+      if (!rm.ok) throw new Error('MCX instrument master HTTP ' + rm.status);
+      setList('mcx', JSON.parse(zlib.gunzipSync(Buffer.from(await rm.arrayBuffer())).toString('utf8')).filter(x => x.segment === 'MCX_FO' && x.instrument_type === 'FUT').map(x => entry(x, 'commodity')));
+      S.mcxErr = null;
+    } catch (e) { S.mcxErr = e.message; }
+    return true;
   } catch (e) { S.instErr = e.message; return false; }
+}
+/* ---------- searchable instruments (indices, NSE stocks, NSE/MCX futures) ---------- */
+const LISTS = {}, META = {};
+function entry(x, kind) {
+  const exp = x.expiry ? isoDay(+x.expiry > 1e11 ? +x.expiry : new Date(x.expiry).getTime()) : null, sym = String(x.trading_symbol || x.name || '');
+  return { key: x.instrument_key, sym, name: String(x.name || sym), root: String(x.underlying_symbol || x.asset_symbol || x.name || sym).toUpperCase(), seg: x.segment, kind, expiry: exp, lot: x.lot_size || null };
+}
+function setList(id, list) { (LISTS[id] || []).forEach(i => delete META[i.key]); LISTS[id] = list; list.forEach(i => { META[i.key] = i; }); }
+const meta = key => META[key] || null;
+const live = i => !i.expiry || i.expiry >= isoDay(Date.now());
+function search(q, max) {   // best matches first: exact symbol, then prefix, then contains; nearer expiry first
+  const s = String(q || '').trim().toUpperCase(); if (s.length < 2) return [];
+  const out = [];
+  Object.values(LISTS).forEach(list => list.forEach(i => {
+    if (!live(i)) return; const a = i.sym.toUpperCase(), b = i.name.toUpperCase();
+    const score = a === s || i.root === s ? 0 : a.startsWith(s) || b.startsWith(s) ? 1 : a.includes(s) || b.includes(s) ? 2 : -1;
+    if (score >= 0) out.push([score, i.kind === 'index' ? 0 : i.kind === 'stock' ? 1 : 2, i.expiry || '', a.length, i]);
+  }));
+  return out.sort((x, y) => x[0] - y[0] || x[1] - y[1] || (x[2] < y[2] ? -1 : x[2] > y[2] ? 1 : 0) || x[3] - y[3]).slice(0, max || 12).map(r => r[4]);
+}
+const MCX_ROOTS = ['GOLD', 'GOLDM', 'SILVER', 'SILVERM', 'CRUDEOIL', 'NATURALGAS', 'COPPER', 'ZINC', 'ALUMINIUM'];
+function mcxFront(roots) {   // nearest unexpired future of each main commodity
+  const out = [];
+  (roots || MCX_ROOTS).forEach(r => { const c = (LISTS.mcx || []).filter(i => i.root === r && live(i)).sort((a, b) => (a.expiry < b.expiry ? -1 : 1))[0]; if (c) out.push(c); });
+  return out;
 }
 /* our symbol -> Upstox key. '^NSEI'/'^NSEBANK'/'^INDIAVIX'/'RELIANCE.NS' (Yahoo style) or an NSE index id like 'NIFTY_50' */
 function keyFor(sym) {
   const s = String(sym);
+  if (s.includes('|')) return s;   // already an Upstox instrument key
   const Y = { '^NSEI': 'NIFTY_50', '^NSEBANK': 'NIFTY_BANK', '^INDIAVIX': 'INDIA_VIX', '^CNXIT': 'NIFTY_IT', '^NSMIDCP': 'NIFTY_NEXT_50', '^CNXAUTO': 'NIFTY_AUTO', '^CNXPHARMA': 'NIFTY_PHARMA', '^CNXMETAL': 'NIFTY_METAL', '^CNXFMCG': 'NIFTY_FMCG' };
   if (Y[s]) return IDX[Y[s]] || null;
   if (/\.NS$/.test(s)) return SYM2KEY[s.replace(/\.NS$/, '').toUpperCase()] || null;
@@ -138,6 +174,36 @@ async function chain(sym) {   // sym: 'NIFTY' | 'BANKNIFTY' -> same shape as the
   return { spot, expiries: exps, rows, src: 'upstox' };
 }
 
+/* ---------- full option chain for the Option chain screen: prices, OI, IV and greeks per strike ---------- */
+const CHAIN_UNDS = { NIFTY: 'NSE_INDEX|Nifty 50', BANKNIFTY: 'NSE_INDEX|Nifty Bank', FINNIFTY: 'NSE_INDEX|Nifty Fin Service', MIDCPNIFTY: 'NSE_INDEX|NIFTY MID SELECT', SENSEX: 'BSE_INDEX|SENSEX' };
+const underKey = u => { const s = String(u || '').toUpperCase(); return CHAIN_UNDS[s] || SYM2KEY[s] || null; };
+const viewCache = new Map();
+async function cachedFor(k, ms, fn) { const c = viewCache.get(k); if (c && Date.now() - c.at < ms) return c.p; const p = fn(); viewCache.set(k, { at: Date.now(), p }); p.catch(() => viewCache.delete(k)); if (viewCache.size > 60) viewCache.delete(viewCache.keys().next().value); return p; }
+async function chainView(und, expiry) {
+  const key = underKey(und); if (!key) throw new Error('no option chain for ' + und);
+  const today = isoDay(Date.now()), list = await cachedFor('exp|' + key, 3600e3, async () => (await expiries(key)).filter(d => d >= today));
+  if (!list.length) throw new Error('no upcoming expiries for ' + und);
+  const exp = list.includes(expiry) ? expiry : list[0];
+  return cachedFor('chain|' + key + '|' + exp, 2500, async () => {
+    const j = await get('/v2/option/chain?instrument_key=' + enc(key) + '&expiry_date=' + exp, 20000);
+    let spot = 0; const rows = [];
+    const side = o => { if (!o || !o.market_data) return null; const m = o.market_data, g = o.option_greeks || {}; return { key: o.instrument_key || null, ltp: +m.ltp || 0, prevClose: +m.close_price || 0, bid: +m.bid_price || 0, ask: +m.ask_price || 0, volume: +m.volume || 0, oi: +m.oi || 0, prevOi: +m.prev_oi || 0, iv: +g.iv || 0, delta: +g.delta || 0, theta: +g.theta || 0, gamma: +g.gamma || 0, vega: +g.vega || 0 }; };
+    (j.data || []).forEach(e => { if (+e.underlying_spot_price > 0) spot = +e.underlying_spot_price; const k = +e.strike_price; if (k) rows.push({ k, ce: side(e.call_options), pe: side(e.put_options) }); });
+    rows.sort((a, b) => a.k - b.k);
+    rows.forEach(r => ['ce', 'pe'].forEach(t => { if (r[t] && r[t].key) META[r[t].key] = { key: r[t].key, sym: String(und).toUpperCase() + ' ' + r.k + ' ' + t.toUpperCase() + ' ' + exp.slice(5), name: String(und).toUpperCase(), seg: r[t].key.split('|')[0], kind: 'option', expiry: exp }; }));   // readable names on charts
+    if (!rows.length) throw new Error('Upstox returned an empty chain for ' + und + ' ' + exp);
+    const ceOi = rows.reduce((a, r) => a + (r.ce ? r.ce.oi : 0), 0), peOi = rows.reduce((a, r) => a + (r.pe ? r.pe.oi : 0), 0);
+    return { underlying: String(und).toUpperCase(), underlyingKey: key, spot, expiries: list.slice(0, 12), expiry: exp, pcr: ceOi ? peOi / ceOi : null, rows, at: Date.now() };
+  });
+}
+/* candles for the chart screen: longer history than the bots need */
+async function chartCandles(key, tf) {
+  const M = { '1m': ['minutes', 1, 6], '5m': ['minutes', 5, 25], '15m': ['minutes', 15, 55], '1h': ['hours', 1, 170], '1d': ['days', 1, 1825] }[tf]; if (!M) throw new Error('tf ' + tf);
+  const now = Date.now(), hist = await cachedFor('hist|' + key + '|' + tf, tf === '1d' ? 3600e3 : 600e3, () => candlesRange(key, M[0], M[1], now - M[2] * 86400e3, now - 86400e3));
+  const today = await cachedFor('today|' + key + '|' + tf, 20000, () => intradayToday(key, tf === '1d' ? 'days' : M[0], M[1]).catch(() => []));
+  const seen = new Set(); return hist.concat(today).sort((a, b) => a.t - b.t).filter(b => !seen.has(b.t) && seen.add(b.t));
+}
+
 /* ---------- indices in the shape the NSE slots expect ---------- */
 let prevDateCache = { at: 0, v: null };
 async function indices(ids) {   // ids: NSE index ids like NIFTY_50 -> { px, prev, prevDate, vix, fresh }
@@ -166,4 +232,4 @@ async function feedTest() {
   return { feed: 'upstox', ok: price != null && candleDate != null, ms: Date.now() - t0, status: { quote: q.status, candle: c.status },
     sample: { nifty50: price, candleDate, candleClose: close }, error: why.length ? why.join(' · ') : null };
 }
-module.exports = { feedTest, configured, loadInstruments, keyFor, ltp, recent, candlesRange, intradayToday, chain, expiries, indices, status, IDX, SYM2KEY, _get: get };
+module.exports = { search, meta, mcxFront, underKey, chainView, chartCandles, CHAIN_UNDS, feedTest, configured, loadInstruments, keyFor, ltp, recent, candlesRange, intradayToday, chain, expiries, indices, status, IDX, SYM2KEY, _get: get };

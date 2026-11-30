@@ -30,6 +30,12 @@ Open your Render `https://…onrender.com` URL in Chrome → ⋮ menu → **Inst
 ## Desktop
 `node server.js` then open http://localhost:3000, or use the standalone exe/launcher (see `desktop/`).
 
+## Upstox (Indian market data, read-only)
+Set UPSTOX_TOKEN (Analytics Token). Used for: live prices over the Upstox WebSocket (NSE books are marked to market and stops checked every 2 s while NSE is open), chart history (1m to 1d, NSE indices, stocks, futures, MCX futures), instrument search, the Option chain screen (price, OI, IV, greeks) and the F&O bot's chain. Needs Node 22 (the Dockerfile uses it); without WebSocket or token the older REST feeds are used. Status: GET /api/feeds (stream). US stocks are not on Upstox and stay on Yahoo.
+
+## LLM
+LLM_API_KEY: an NVIDIA NIM key (nvapi-...) selects NVIDIA NIM automatically; otherwise OpenRouter or LLM_BASE_URL. LLM_MODELS overrides the model list.
+
 ## Env vars
 Exits: the AI Lab uses a 1.5×ATR stop and a 2.5×ATR target; the daily books exit on a wide trailing stop or their exit signal (their very distant placeholder target is shown as "no target"). LAB_TARGETS=off makes the AI Lab trail its stop with no target; EXIT_TARGETS=off removes target exits from the paper books. Every trade open/close pushes the account state to the vault within VAULT_TRADE_SEC (60) seconds, so a restart or deploy restores it.
 FNO_UNDERLYINGS (default NIFTY,BANKNIFTY), START_BALANCE_FNO (default 50000; note that in a replay ₹50,000 rejected almost every F&O trade, and a Nifty futures lot needs about ₹5,00,000). Defaults apply to new or reset accounts; FRESH_START=off disables the one-time fresh start, INSTOCKS / GSTOCKS (comma lists of tickers), START_BALANCE_INSTOCKS (100000), START_BALANCE_GSTOCKS (1000), STOCKS_POLL_MS (300000), FORCE_EVAL=1 (testing only).

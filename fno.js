@@ -228,7 +228,8 @@
           if (S.positions.length >= cfg.maxPositions) return;
           const key = strat + '|' + regime, g = armGate(key);
           if (!g.take) { log('Learner', 'warn', 'SKIP ' + und + ' ' + strat + ': ' + g.why); return; }
-          const b = build(); if (!b) return;
+          const lim = { loss: cfg.maxLossPerTradePct * eq * (scale * g.scale) * 2.5, margin: cfg.maxMarginPct * eq - marginUsed() };   // the same limits open() enforces
+          const b = build(lim); if (!b) return;
           const lots = Math.max(1, Math.floor((b.lots || 1) * (g.scale >= 1 ? 1 : 1) * 1));
           const r = open(und, strat, b.legs, lots, { key, strat, regime }, Object.assign({ riskScale: scale * g.scale, why: und + ' trend vote ' + a.vote.toFixed(2) + ' (' + regime + ') · India VIX ' + S.vix.toFixed(1) + ', percentile ' + Math.round(vp * 100) }, b.extra));
           if (!r.ok) log('Risk', 'warn', 'REJECTED ' + und + ' ' + strat + ': ' + r.why);
@@ -245,24 +246,47 @@
         const atm = roundK(und, spot);
         if (dir > 0) {
           tryOpen('long_call', () => ({ legs: [{ kind: 'CE', K: atm, exp: monthly, side: 1 }], extra: { slFrac: 0.4, dir: 1 }, ...stops(und, 'CE', atm, monthly, 0.4, 0.8) }));
-          tryOpen('bull_call_spread', () => { const w = roundK(und, spot * 0.03), K2 = atm + w; return spread(und, 'CE', atm, K2, monthly, 1, w); });
+          tryOpen('bull_call_spread', lim => fitWidth(und, 'bull_call_spread', roundK(und, spot * 0.03), 1, lim, w => spread(und, 'CE', atm, atm + w, monthly, 1, w)));
         } else if (dir < 0) {
           tryOpen('long_put', () => ({ legs: [{ kind: 'PE', K: atm, exp: monthly, side: 1 }], extra: { slFrac: 0.4, dir: -1 }, ...stops(und, 'PE', atm, monthly, 0.4, 0.8) }));
-          tryOpen('bear_put_spread', () => { const w = roundK(und, spot * 0.03), K2 = atm - w; return spread(und, 'PE', atm, K2, monthly, -1, w); });
+          tryOpen('bear_put_spread', lim => fitWidth(und, 'bear_put_spread', roundK(und, spot * 0.03), 1, lim, w => spread(und, 'PE', atm, atm - w, monthly, -1, w)));
         }
         // ---- premium selling (defined risk): iron condor in rich-vol, non-trending conditions ----
-        if (Math.abs(a.vote - 0.5) < 0.3 && vp >= cfg.condorMinVixPct) tryOpen('iron_condor', () => {
+        if (Math.abs(a.vote - 0.5) < 0.3 && vp >= cfg.condorMinVixPct) tryOpen('iron_condor', lim => {
           const exp = pickExpiry(exps, S.date, cfg.condorDteMin, cfg.condorDteMax); if (!exp) return null;
           const T = dte(S.date, exp) / 365, sig = (S.vix / 100) * UND[und].vixMult * Math.sqrt(T), f = futPrice(spot, T);
-          const sc = roundK(und, f * Math.exp(1.0 * sig)), sp = roundK(und, f * Math.exp(-1.0 * sig)), w = Math.max(UND[und].step * 2, roundK(und, spot * 0.025));
-          const legs = [{ kind: 'PE', K: sp - w, exp, side: 1 }, { kind: 'PE', K: sp, exp, side: -1 }, { kind: 'CE', K: sc, exp, side: -1 }, { kind: 'CE', K: sc + w, exp, side: 1 }];
-          const qs = legs.map(l => quote(und, l.kind, l.K, exp)), credit = -(qs[0].ask - qs[1].bid - qs[2].bid + qs[3].ask);
-          if (credit < 0.12 * w) return null;   // not enough credit for the risk
-          return { legs, extra: { width: w, stopVal: credit * 2, tpVal: credit * 0.5 } };   // value space: cost-to-close (positive); entryVal is -credit
+          const sc = roundK(und, f * Math.exp(1.0 * sig)), sp = roundK(und, f * Math.exp(-1.0 * sig));
+          return fitWidth(und, 'iron_condor', Math.max(UND[und].step * 2, roundK(und, spot * 0.025)), 2, lim, w => {
+            const legs = [{ kind: 'PE', K: sp - w, exp, side: 1 }, { kind: 'PE', K: sp, exp, side: -1 }, { kind: 'CE', K: sc, exp, side: -1 }, { kind: 'CE', K: sc + w, exp, side: 1 }];
+            const qs = legs.map(l => quote(und, l.kind, l.K, exp)), credit = -(qs[0].ask - qs[1].bid - qs[2].bid + qs[3].ask);
+            if (credit < 0.12 * w) return null;   // not enough credit for the risk
+            return { legs, extra: { width: w, stopVal: credit * 2, tpVal: credit * 0.5 } };   // value space: cost-to-close (positive); entryVal is -credit
+          });
         });
       });
     }
     function stops(und, kind, K, exp, slFrac, tpFrac) { const q = quote(und, kind, K, exp), px = q.ask; return { extra: { slFrac, stopVal: px * (1 - slFrac), tpVal: px * (1 + tpFrac), dir: kind === 'CE' ? 1 : -1 } }; }
+    /* One lot of the usual spread width is too large for a small account. Narrow it (never below minSteps strikes) until the planned loss
+     * and margin fit the same limits open() enforces, and only while the profit target is still at least 3x the round-trip costs.
+     * An account that can afford the usual width trades exactly as before. cfg.fitWidth = false switches this off. */
+    function fitWidth(und, strat, w0, minSteps, lim, make) {
+      const step = UND[und].step, lot = lotOf(und);
+      let first = null;
+      for (let w = w0; w >= step * minSteps; w -= step) {
+        const b = make(w); if (w === w0) first = b;
+        if (!b) continue;
+        const q = b.legs.map(l => ({ l, q: quote(und, l.kind, l.K, l.exp) }));
+        const entry = q.reduce((a, x) => a + x.l.side * (x.l.side > 0 ? x.q.ask : x.q.bid), 0);
+        const risk = strat === 'iron_condor' ? w + entry : entry * b.extra.slFrac, margin = strat === 'iron_condor' ? Math.max(risk, 0) * lot * 1.05 : Math.max(entry, 0) * lot;
+        if (risk * lot > lim.loss || margin > lim.margin) { if (cfg.fitWidth === false) break; continue; }
+        const cost = q.reduce((a, x) => a + orderFee(x.l.kind, x.l.side, x.q.mid, lot) + orderFee(x.l.kind, -x.l.side, x.q.mid, lot) + (x.q.ask - x.q.bid) * lot, 0);
+        const gain = (strat === 'iron_condor' ? -entry * 0.5 : b.extra.tpVal - entry) * lot;
+        if (w < w0 && gain < 3 * cost) { log('Risk', 'warn', 'REJECTED ' + und + ' ' + strat + ': a spread narrow enough for this account (' + w + ' points) earns too little for its costs (target ' + usd(gain) + ' vs costs ' + usd(cost) + ')'); return null; }
+        if (w < w0) log('Risk', 'info', und + ' ' + strat + ': width narrowed from ' + w0 + ' to ' + w + ' points to fit the account (planned loss ' + usd(risk * lot) + ')');
+        return b;
+      }
+      return first;   // nothing fits: open() rejects the usual width and logs why
+    }
     function spread(und, kind, K1, K2, exp, dir, w) {
       const a = quote(und, kind, K1, exp), b = quote(und, kind, K2, exp), debit = a.ask - b.bid;
       if (debit <= 0 || debit > 0.7 * w) return null;

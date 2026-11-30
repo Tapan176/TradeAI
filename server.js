@@ -53,7 +53,7 @@ let NSE_IDS = new Set();
 const YH = 'https://query1.finance.yahoo.com/v8/finance/chart/';
 
 /* ---------- helpers ---------- */
-const LABD = require('./lab/data.js'), BT = require('./lab/backtest.js'), UPX = require('./lab/upstox.js');
+const LABD = require('./lab/data.js'), BT = require('./lab/backtest.js'), UPX = require('./lab/upstox.js'), UPXF = require('./lab/upstox-feed.js');
 async function jget(url, ms) {
   if (url.indexOf('finance.yahoo.com') > 0) return LABD.ygate(url, { ttl: /range=(2y|1y|5y|max)/.test(url) ? 6 * 3600e3 : /range=1d&/.test(url) ? 45000 : 30000, pri: 1, ms: Math.max(ms || 0, 15000) });   // one paced, cached, 429-aware queue for the whole process
   const c = new AbortController(); const t = setTimeout(() => c.abort(), ms || 9000);
@@ -777,7 +777,7 @@ const server = http.createServer(async (req, res) => {
 
   if (url.pathname === '/api/backtest') return send(200, { status: BT.status(), result: BT.result(url.searchParams.get('full') === '1') });
   if (req.method === 'POST' && url.pathname === '/api/backtest/run') { if (TOKEN && !authed(req, url)) return send(401, { error: 'missing/invalid ADMIN_TOKEN' }); if (!BT.status().running) BT.run({ days: +url.searchParams.get('days') || 58 }); return send(202, BT.status()); }
-  if (url.pathname === '/api/feeds') return send(200, { yahoo: LABD.ygStatus(), upstox: UPX.status(), indexSource: feeds._idxSrc || null, crypto: CF.status(), indexMissing: feeds._idxMissing || [], chainError: feeds._chainErr || null, slots: summary() });
+  if (url.pathname === '/api/feeds') return send(200, { yahoo: LABD.ygStatus(), upstox: UPX.status(), stream: UPXF.status(), indexSource: feeds._idxSrc || null, crypto: CF.status(), indexMissing: feeds._idxMissing || [], chainError: feeds._chainErr || null, slots: summary() });
   if (url.pathname === '/api/crypto-probe') return send(200, { probe: await CF.probe(url.searchParams.get('sym') || 'BTC-USD'), status: CF.status() });
   if (url.pathname === '/api/lab') return send(200, LAB.snapshot());
   if (url.pathname === '/api/universe') return send(200, LAB.universe());
@@ -785,6 +785,15 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/fno/eod') { try { if (url.searchParams.get('debug')) return send(200, LAB.fnoDebug()); if (url.searchParams.get('refresh') && authed(req, url)) await LAB.fnoRefresh(); return send(200, await LAB.fnoEod()); } catch (e) { return send(502, { error: e.message }); } }
   if (url.pathname === '/api/lab/symbols') return send(200, LAB.chartSymbols());
   if (url.pathname === '/api/lab/prices') { try { return send(200, await LAB.prices()); } catch (e) { return send(502, { error: e.message }); } }
+  if (url.pathname === '/api/optionchain') {   // live option chain with greeks (Upstox). Strikes around the money unless all=1.
+    if (!UPX.configured()) return send(503, { error: 'the option chain needs UPSTOX_TOKEN on the server' });
+    const u = String(url.searchParams.get('u') || 'NIFTY').toUpperCase().slice(0, 30);
+    try {
+      const c = await UPX.chainView(u, url.searchParams.get('e') || ''); let rows = c.rows;
+      if (url.searchParams.get('all') !== '1' && c.spot > 0) { let at = 0; rows.forEach((r, i) => { if (Math.abs(r.k - c.spot) < Math.abs(rows[at].k - c.spot)) at = i; }); const n = Math.min(60, Math.max(5, +url.searchParams.get('n') || 15)); rows = rows.slice(Math.max(0, at - n), at + n + 1); }
+      return send(200, Object.assign({}, c, { rows, totalStrikes: c.rows.length, underlyings: Object.keys(UPX.CHAIN_UNDS), marketOpen: marketOpen(istNow()) }));
+    } catch (e) { return send(502, { error: String(e.message || e).slice(0, 200) }); }
+  }
   if (url.pathname === '/api/candles') { try { return send(200, await LAB.chart(url.searchParams.get('sym') || '^NSEI', url.searchParams.get('tf') || '15m')); } catch (e) { return send(502, { error: String(e.message || e) }); } }
   if (req.method === 'POST' && url.pathname === '/api/lab/tg/ingest') {
     if (!authed(req, url)) return send(401, { error: 'missing/invalid ADMIN_TOKEN' });
@@ -845,6 +854,31 @@ const server = http.createServer(async (req, res) => {
   });
 });
 
+/* ---------- real-time prices (Upstox stream) ----------
+ * The polls above still run the books (candle closes, F&O chain). While the market is open, the stream also marks the Indian
+ * books to market every couple of seconds, so stops are checked and P&L moves on real ticks instead of every 30 s to 5 min. */
+const STREAMED = ['nse', 'instocks', 'india'];
+const streamKey = (n, id) => n === 'nse' ? UPX.IDX[id] : UPX.SYM2KEY[String(id).toUpperCase()];
+function streamSubscribe() {
+  if (!UPX.configured()) return;
+  const keys = [UPX.IDX.INDIA_VIX];
+  STREAMED.forEach(n => { const s = slots[n]; if (s && s.bot) Object.keys(s.bot.state.symbols).forEach(id => keys.push(streamKey(n, id))); });
+  try { keys.push(...LAB.streamKeys()); } catch (e) { /* lab not ready */ }
+  UPXF.subscribe(keys.filter(Boolean)); UPXF.start();
+}
+function liveStops() {
+  if (!marketOpen(istNow()) || !UPXF.status().connected) return;
+  STREAMED.forEach(n => {
+    const s = slots[n]; if (!s || !s.bot || s.paused || s.resetting || !s.bot.state.symbols) return;
+    const px = {}; let count = 0;
+    Object.keys(s.bot.state.symbols).forEach(id => { const k = streamKey(n, id), q = k && UPXF.fresh(k, 90000); if (q) { px[id] = q.ltp; count++; } });
+    if (!count) return;
+    s.bot.step(1, { prices: px, newCandle: false }); s.lastPollOk = Date.now(); s.failStreak = 0;
+    s.bot.state.feed.note = 'LIVE Upstox stream · ' + count + ' prices · ' + new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST';
+    push(s);
+  });
+}
+
 async function saveAll() { for (const n of Object.keys(slots)) { const s = slots[n]; if (s.bot && n !== 'practice') await persist(n, s.bot.state); } }
 /* Push account state to the vault soon after any trade opens or closes. A restart or deploy restores from the vault, and the
  * 150-minute snapshot alone could bring back hours-old accounts (trades lost, or closed trades reappearing as open). */
@@ -878,12 +912,13 @@ function watchTrades() {
   for (const n of order) setInterval(() => loop(slots[n]), n === 'practice' ? Math.max(2000, POLL / 2) : (n === 'nse' || n === 'fno') ? (+process.env.NSE_POLL_MS || 30000) : (n === 'instocks' || n === 'gstocks' || n === 'macro') ? (+process.env.STOCKS_POLL_MS || 300000) : POLL);
   setInterval(saveAll, +process.env.SAVE_MS || 120000);
   setInterval(watchTrades, 5000);
+  if (UPX.configured()) { setTimeout(streamSubscribe, +process.env.STREAM_FIRST_MS || 15000); setInterval(streamSubscribe, 5 * 60000); setInterval(liveStops, +process.env.STREAM_STOP_MS || 2000); }
   setInterval(() => vaultStates(), (+process.env.VAULT_STATE_MIN || 150) * 60000);
   setTimeout(() => vaultStates('First slot snapshot after boot'), (+process.env.VAULT_FIRST_MIN || 20) * 60000);
   if (process.env.UPSTOX_TOKEN) { const ld = () => UPX.loadInstruments().then(ok => { if (!ok) setTimeout(ld, 120000); }); ld(); setInterval(ld, 12 * 3600e3); }
   LAB.start({ store: { save: persist, load: restore }, fresh: FRESH ? { id: FRESH.id, start: FRESH.lab } : null }).then(did => { tradeSig.lab = labSig(); return did && vaultStates('Fresh start: AI Lab'); }).catch(e => console.error('lab start', e.message));
   if ((process.env.BACKTEST || 'on') !== 'off') { setTimeout(() => BT.run(), +process.env.BT_FIRST_MS || 150000); setInterval(() => BT.run(), (+process.env.BT_EVERY_H || 12) * 3600e3); }
   if (process.env.SELF_URL) setInterval(() => fetch(process.env.SELF_URL + '/healthz').catch(() => {}), 10 * 60 * 1000);
-  const bye = async () => { try { await saveAll(); await LAB.shutdown(); await vaultStates('Shutdown snapshot'); } catch (e) { /* best effort */ } process.exit(0); };
+  const bye = async () => { try { UPXF.stop(); await saveAll(); await LAB.shutdown(); await vaultStates('Shutdown snapshot'); } catch (e) { /* best effort */ } process.exit(0); };
   process.on('SIGTERM', bye); process.on('SIGINT', bye);
 })();
