@@ -43,3 +43,9 @@ seen, so not evidence); today's picks priced above Rs 5,000.
 
 ## What happens next
 Pass: build a separate momentum paper account with Rs 1,00,000. Fail: do not build it.
+
+## Result (added after the run)
+FAIL on rules 2, 3 and 5. 2004-2009: picks 21.2% a year after costs against 27.4% for the list, Sharpe 0.67 against 0.79,
+worst fall 80% against 71%, and 53% of random portfolios did as well before costs. No momentum account is built.
+One change after the first run: the Rs 50 side check starts with only 75 shares and tripped a "100 or more" guard; the guard
+was relaxed for that check only. The deciding figures printed before the crash and were identical in the rerun.

@@ -130,7 +130,7 @@ def run(D, since, until, floor=None, extras=False):
             ok &= np.nan_to_num(raw[i]) >= floor
         c = np.where(ok)[0]
         c = c[np.argsort(-value[i][c])][:UNIV]
-        assert len(c) >= 100, (dates[i], len(c))
+        assert len(c) >= (2 * TOP if floor else 100), (dates[i], len(c))      # the Rs 50 side check starts with fewer names
         universe[i + 1] = c
         trades[i + 1] = [int(j) for j in c[np.argsort(-m12[i][c])][:TOP]]
     days = sorted(trades)

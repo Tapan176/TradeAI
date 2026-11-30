@@ -1,0 +1,222 @@
+{
+ "rules": "research_ml/PREREG_MOMENTUM.md",
+ "holdout": {
+  "first": "2004-02-04",
+  "last": "2009-12-11",
+  "decisions": 68,
+  "smallest_universe": 200,
+  "universe": {
+   "cagr": 0.27425302990859923,
+   "sharpe": 0.7896993455067348,
+   "maxdd": 0.709132925555584,
+   "end": 394865.167360449,
+   "periods": 68
+  },
+  "picks": {
+   "cagr": 0.21188457832578522,
+   "sharpe": 0.6748302657456047,
+   "maxdd": 0.8018316388963347,
+   "end": 297130.4317873318,
+   "periods": 68,
+   "orders": 844,
+   "costs": 60102,
+   "stopped": null
+  },
+  "double_costs": {
+   "cagr": 0.14773225852540572,
+   "sharpe": 0.5593241617453123,
+   "maxdd": 0.8090195878705017,
+   "end": 218321.5804842458,
+   "periods": 68,
+   "orders": 844,
+   "costs": 109829,
+   "stopped": null
+  },
+  "zero_brokerage": {
+   "cagr": 0.23401990232688918,
+   "sharpe": 0.7134251016230339,
+   "maxdd": 0.8003265123241697,
+   "end": 329224.5881774614,
+   "periods": 68,
+   "orders": 844,
+   "costs": 42405,
+   "stopped": null
+  },
+  "halt25": {
+   "cagr": -0.04626396349817852,
+   "sharpe": -0.3756359236637266,
+   "maxdd": 0.28879023183066044,
+   "end": 76458.61461230917,
+   "periods": 68,
+   "orders": 84,
+   "costs": 4173,
+   "stopped": "2004-05-17"
+  },
+  "random": {
+   "picks_gross_cagr": 0.26360549789344545,
+   "random_median_cagr": 0.26866817643885654,
+   "share_of_random_beating": 0.5342328835582209
+  }
+ },
+ "checks": {
+  "positive": true,
+  "beats_universe": false,
+  "sharpe": false,
+  "positive_at_double_costs": true,
+  "beats_random": false
+ },
+ "passed": false,
+ "y2004_2007": {
+  "first": "2004-02-04",
+  "last": "2007-12-18",
+  "decisions": 45,
+  "smallest_universe": 200,
+  "universe": {
+   "cagr": 0.49345904729115997,
+   "sharpe": 1.4823502568940456,
+   "maxdd": 0.37864013295410304,
+   "end": 450012.8789521804,
+   "periods": 45
+  },
+  "picks": {
+   "cagr": 0.6923743695736795,
+   "sharpe": 1.5101709449352174,
+   "maxdd": 0.4286467105509364,
+   "end": 719219.8216357487,
+   "periods": 45,
+   "orders": 552,
+   "costs": 38520,
+   "stopped": null
+  }
+ },
+ "y2008_2009": {
+  "first": "2008-01-02",
+  "last": "2009-12-24",
+  "decisions": 23,
+  "smallest_universe": 200,
+  "universe": {
+   "cagr": -0.11936704590257396,
+   "sharpe": 0.026736096175169644,
+   "maxdd": 0.7132021044165284,
+   "end": 78377.29819474216,
+   "periods": 23
+  },
+  "picks": {
+   "cagr": -0.5398307250638037,
+   "sharpe": -1.2991422761137692,
+   "maxdd": 0.8190145956704078,
+   "end": 22590.4787201729,
+   "periods": 23,
+   "orders": 344,
+   "costs": 14010,
+   "stopped": null
+  }
+ },
+ "with_rs50": {
+  "first": "2004-02-04",
+  "last": "2009-12-11",
+  "decisions": 68,
+  "smallest_universe": 75,
+  "universe": {
+   "cagr": 0.21912975594766837,
+   "sharpe": 0.7025152041642527,
+   "maxdd": 0.734510176473508,
+   "end": 307338.0123557517,
+   "periods": 68
+  },
+  "picks": {
+   "cagr": 0.2000849970304177,
+   "sharpe": 0.6502266118993228,
+   "maxdd": 0.8234518844133557,
+   "end": 281104.65427485807,
+   "periods": 68,
+   "orders": 890,
+   "costs": 63489,
+   "stopped": null
+  }
+ },
+ "seen_2010_2026": {
+  "first": "2010-01-05",
+  "last": "2026-10-28",
+  "decisions": 198,
+  "smallest_universe": 200,
+  "universe": {
+   "cagr": 0.10505210917888919,
+   "sharpe": 0.5699030051055308,
+   "maxdd": 0.5213922606215677,
+   "end": 519775.1402738178,
+   "periods": 198
+  },
+  "picks": {
+   "cagr": 0.1636305864572971,
+   "sharpe": 0.6979663277412912,
+   "maxdd": 0.5630325624273929,
+   "end": 1218848.1913031118,
+   "periods": 198,
+   "orders": 2308,
+   "costs": 211416,
+   "stopped": null
+  },
+  "double_costs": {
+   "cagr": 0.07788394650659058,
+   "sharpe": 0.4142716586849055,
+   "maxdd": 0.6418121996925711,
+   "end": 344697.4436775468,
+   "periods": 198,
+   "orders": 2308,
+   "costs": 264543,
+   "stopped": null
+  },
+  "zero_brokerage": {
+   "cagr": 0.1845440983390838,
+   "sharpe": 0.7648952545040291,
+   "maxdd": 0.5481612130398574,
+   "end": 1635292.141895059,
+   "periods": 198,
+   "orders": 2308,
+   "costs": 195388,
+   "stopped": null
+  },
+  "halt25": {
+   "cagr": -0.011680958850215917,
+   "sharpe": -0.16469430660868767,
+   "maxdd": 0.26191309221006576,
+   "end": 82376.47115531185,
+   "periods": 198,
+   "orders": 186,
+   "costs": 9168,
+   "stopped": "2011-02-07"
+  },
+  "random": {
+   "picks_gross_cagr": 0.21629949269660287,
+   "random_median_cagr": 0.10257790658750099,
+   "share_of_random_beating": 0.0004997501249375312
+  }
+ },
+ "today": {
+  "date": "2026-11-13",
+  "picks": {
+   "CUPID": 377.8,
+   "MTARTECH": 6056.5,
+   "WELCORP": 2230.4,
+   "TFCILTD": 163.95,
+   "ATHERENERG": 1945.0,
+   "APARINDS": 14667.0,
+   "SYRMA": 1504.1,
+   "LAURUSLABS": 2424.0,
+   "TDPOWERSYS": 637.55,
+   "AEGISLOG": 1224.4,
+   "RRKABEL": 1983.5,
+   "PARAS": 1293.3,
+   "ACUTAAS": 4039.1,
+   "AZAD": 2455.9,
+   "BHEL": 436.3,
+   "MCX": 3720.0,
+   "SONACOMS": 919.0,
+   "GLAND": 3334.1,
+   "DATAPATTNS": 4268.0,
+   "APOLLO": 475.6
+  },
+  "above_5000": 2
+ }
+}
