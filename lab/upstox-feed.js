@@ -8,7 +8,8 @@ const UPX = require('./upstox.js');
 const MAX_KEYS = +E.UPSTOX_STREAM_MAX || 1500;
 const quotes = new Map(), want = new Map();   // key -> {ltp, cp, ltt, at, ...} ; key -> {mode, until}
 const S = { connected: false, connects: 0, messages: 0, lastMsgAt: 0, lastError: null, markets: {}, backoff: 2000, started: false, decodeErrors: 0 };
-let ws = null, timer = null, watchdog = null;
+let ws = null, timer = null, watchdog = null, opening = null, connecting = false;
+const OPEN_MS = +E.UPSTOX_STREAM_OPEN_MS || 20000, SILENT_MS = 120000;
 const available = () => typeof WebSocket === 'function';
 
 /* ---------- protobuf (wire format) ---------- */
@@ -58,34 +59,50 @@ function onMessage(data) {
   const now = Date.now();
   Object.keys(d.feeds).forEach(k => { const q = quotes.get(k) || {}; Object.assign(q, d.feeds[k]); q.at = now; quotes.set(k, q); });
 }
+/* A socket is finished: forget it and try again. Node reports a failed handshake with 'error' only (no 'close' ever follows),
+ * so every way of losing a socket must end here; retrying only on 'close' once left the stream dead for days. */
+function drop(sock, why) {
+  if (ws !== sock) return;
+  clearTimeout(opening); ws = null; if (S.connected) console.log('upstox stream closed', why); S.connected = false;
+  try { sock.close(); } catch (e) { /* never opened */ }
+  retry();
+}
 async function connect() {
   clearTimeout(timer); timer = null;
+  if (ws || connecting) return;   // one socket at a time: Upstox limits the connections per account
   if (!UPX.configured() || !want.size) { retry(30000); return; }
+  connecting = true;
   try {
     const j = await UPX._get('/v3/feed/market-data-feed/authorize');
     const url = j && j.data && (j.data.authorized_redirect_uri || j.data.authorizedRedirectUri); if (!url) throw new Error('no feed address in the authorize reply');
+    if (!S.started) return;
     const sock = new WebSocket(url); sock.binaryType = 'arraybuffer'; ws = sock;
-    sock.onopen = () => { S.connected = true; S.connects++; S.backoff = 2000; S.lastMsgAt = Date.now(); sendAll(); console.log('upstox stream connected,', want.size, 'instruments'); };
-    sock.onmessage = m => { if (typeof m.data !== 'string') onMessage(m.data); };
-    sock.onerror = () => { S.lastError = 'connection error'; };
-    sock.onclose = ev => { if (ws !== sock) return; if (S.connected) console.log('upstox stream closed', ev.code); S.connected = false; ws = null; retry(); };
+    opening = setTimeout(() => { if (ws === sock && !S.connected) { S.lastError = 'connection timed out'; drop(sock, 'timeout'); } }, OPEN_MS); if (opening.unref) opening.unref();
+    sock.onopen = () => { if (ws !== sock) return; clearTimeout(opening); S.connected = true; S.connects++; S.backoff = 2000; S.lastMsgAt = Date.now(); S.lastError = null; sendAll(); console.log('upstox stream connected,', want.size, 'instruments'); };
+    sock.onmessage = m => { if (ws === sock && typeof m.data !== 'string') onMessage(m.data); };
+    sock.onerror = () => { if (ws !== sock) return; S.lastError = 'connection error'; drop(sock, 'error'); };
+    sock.onclose = ev => drop(sock, ev.code);
   } catch (e) { S.lastError = String(e.message).slice(0, 200); retry(); }
+  finally { connecting = false; }
 }
 function retry(ms) { if (timer || !S.started) return; const w = ms || S.backoff; if (!ms) S.backoff = Math.min(S.backoff * 2, 60000); timer = setTimeout(connect, w); if (timer.unref) timer.unref(); }
 function sweep() {
   const now = Date.now(), gone = [];
   want.forEach((w, k) => { if (w.until && now > w.until) { want.delete(k); gone.push(k); } });
   if (gone.length) { send('unsub', gone); gone.forEach(k => quotes.delete(k)); }
-  // the exchange is open but nothing arrived for 2 minutes: the connection is dead even if it still looks open
-  if (ws && S.connected && Object.keys(S.markets).some(m => S.markets[m] === 'NORMAL_OPEN') && now - S.lastMsgAt > 120000) { S.lastError = 'no data for 2 minutes, reconnecting'; try { ws.close(); } catch (e) { /* closing */ } }
+  // the exchange is open but nothing arrived for 2 minutes: the connection is dead even if it still looks open.
+  // NSE hours are checked by the clock too, because the last status heard before a silent death may say "closed".
+  if (ws && S.connected && now - S.lastMsgAt > SILENT_MS && (Object.keys(S.markets).some(m => S.markets[m] === 'NORMAL_OPEN') || nseHours(now))) { S.lastError = 'no data for 2 minutes, reconnecting'; drop(ws, 'silent'); }
+  if (S.started && !ws && !timer && !connecting) retry();   // last line of defence: never sit without a socket or a retry
 }
+const nseHours = now => { const t = new Date(now + 19800e3), d = t.getUTCDay(), m = t.getUTCHours() * 60 + t.getUTCMinutes(); return d >= 1 && d <= 5 && m >= 555 && m <= 930; };
 function start() {
   if (S.started) return true;
   if (!available()) { S.lastError = 'this Node version has no WebSocket (needs Node 22)'; return false; }
   if (!UPX.configured()) return false;
   S.started = true; watchdog = setInterval(sweep, 15000); if (watchdog.unref) watchdog.unref(); connect(); return true;
 }
-function stop() { S.started = false; clearTimeout(timer); timer = null; clearInterval(watchdog); if (ws) { const s = ws; ws = null; S.connected = false; try { s.close(); } catch (e) { /* closing */ } } }
+function stop() { S.started = false; clearTimeout(opening); clearTimeout(timer); timer = null; clearInterval(watchdog); if (ws) { const s = ws; ws = null; S.connected = false; try { s.close(); } catch (e) { /* closing */ } } }
 /* subscribe(keys, {mode:'ltpc'|'full', ttl}) — without ttl the subscription is permanent; a permanent one is never turned into a temporary one */
 function subscribe(keys, o) {
   const mode = (o && o.mode) || 'ltpc', until = o && o.ttl ? Date.now() + o.ttl : 0, add = [], up = [];

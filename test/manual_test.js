@@ -48,6 +48,37 @@ const SHARE = { key: 'NSE_EQ|R', sym: 'RELIANCE', seg: 'NSE_EQ', kind: 'EQ', uni
   assert.strictEqual(a.state.positions.length, 0); near(a.state.trades[0].exit, 200, 'intrinsic value'); assert.ok(/Expired/.test(a.state.trades[0].reason));
   const again = M.create({ state: JSON.parse(JSON.stringify(a.state)) }); near(again.metrics().equity, a.metrics().equity, 'a restored account is the same');
 }
+{ // limit orders: marketable fills at the market; a waiting one holds money and fills at its limit
+  const buy = (a, extra, quote, now) => a.open(Object.assign({ side: 'BUY', lots: 1, type: 'LIMIT' }, extra), SHARE, quote, null, now || NOW);
+  const a = M.create({ startBalance: 100000 });
+  assert.ok(!buy(a, {}, q(100, NOW)).ok && !buy(a, { limit: -1 }, q(100, NOW)).ok && !buy(a, { limit: 'x' }, q(100, NOW)).ok, 'no price, no order (never a silent market order)');
+  assert.ok(!a.open({ side: 'BUY', lots: 1, type: 'STOP' }, SHARE, q(100, NOW), null, NOW).ok, 'unknown type refused');
+  near(buy(a, { limit: 105 }, q(100, NOW)).p.entry, 100.5, 'marketable: filled at the ask, better than the limit');
+  assert.ok(/limit price/.test(buy(a, { limit: 90, stop: 95 }, q(100, NOW)).error), 'stop is checked against the limit');
+  const before = a.metrics().cash, w = buy(a, { limit: 90, lots: 10, stop: 80 }, q(100, NOW));
+  assert.ok(w.ok && w.order && a.state.positions.length === 1 && a.state.orders.length === 1, JSON.stringify(w));
+  near(a.metrics().cash, before - w.order.reserve, 'money held'); near(a.metrics().reserved, w.order.reserve, 'reported');
+  assert.deepStrictEqual(a.keys(), [SHARE.key], 'the price of a waiting order is fetched');
+  const at = (ltp, t, bid, ask, ltt) => ({ [SHARE.key]: { ltp, bid, ask, ltt: ltt || NOW + t - 100, at: NOW + t } });
+  a.tick(at(95, 1000, 94.5, 95.5), NOW + 1000); assert.strictEqual(a.state.orders.length, 1, 'above the limit: waits');
+  a.tick(at(90, 2000, 89.5, 90.5), NOW + 2000); assert.strictEqual(a.state.orders.length, 1, 'a trade AT the limit is not enough');
+  a.tick(at(85, 3000, 84.5, 105, NOW - 60e3), NOW + 3000); assert.strictEqual(a.state.orders.length, 1, 'a trade from before the order cannot fill it');
+  assert.ok(a.tick(at(89, 4000, 88.5, 89.5), NOW + 4000)); const p = a.state.positions[1]; near(p.entry, 90, 'filled at the limit'); assert.strictEqual(p.id, w.order.id); assert.strictEqual(p.stop, 80);
+  assert.strictEqual(a.state.orders.length, 0); near(a.metrics().reserved, 0, 'nothing held after the fill');
+  const g = buy(a, { limit: 80, stop: 75 }, q(100, NOW)); assert.ok(g.ok);
+  a.tick(at(70, 5000, 69.5, 70.5), NOW + 5000); const t = a.state.trades[a.state.trades.length - 1]; assert.ok(t.id === g.order.id && t.entry === 80 && t.exit === 69.5 && t.reason === 'Stop-loss', 'a gap through the limit and the stop: ' + JSON.stringify(t));
+  const c = buy(a, { limit: 60 }, q(100, NOW)); assert.ok(a.cancel(c.order.id).ok && !a.cancel(c.order.id).ok && a.state.orders.length === 0);
+  const d = buy(a, { limit: 60 }, q(100, NOW)); assert.ok(d.ok);
+  const saved = M.create({ state: JSON.parse(JSON.stringify(a.state)) }); assert.strictEqual(saved.state.orders.length, 1, 'waiting orders survive a restart');
+  assert.ok(saved.tick({}, ist('2026-11-30T15:31:00'))); assert.strictEqual(saved.state.orders.length, 0, 'day order expires at the close');
+  assert.ok(a.tick(at(50, 86400e3 + 10, 49.5, 50.5), NOW + 86400e3 + 10)); assert.ok(!a.state.positions.some(x => x.id === d.order.id), 'and never fills the next day');
+  const old = M.create({ state: { kind: 'manual', cfg: { startBalance: 1000 }, positions: [], trades: [], log: [], equity: [], nextId: 1, peak: 1000, maxDD: 0, eqAt: 0 } }); assert.deepStrictEqual(old.state.orders, [], 'account saved before limit orders');
+}
+{ // a sell limit waits above the market; with no live quote a limit order can still be left waiting
+  const a = M.create({ startBalance: 500000 }), r = a.open({ side: 'SELL', lots: 1, type: 'LIMIT', limit: 120 }, CALL, null, 26000, NOW);
+  assert.ok(r.ok && r.order, JSON.stringify(r));
+  a.tick({ [CALL.key]: { ltp: 121, bid: 119, ask: 122, ltt: NOW + 500, at: NOW + 1000 } }, NOW + 1000); near(a.state.positions[0].entry, 120, 'a later trade beyond the limit fills it');
+}
 
 /* the real server */
 const day = n => Date.now() + n * 86400e3, price = { 'NSE_FO|50': 100, 'NSE_INDEX|Nifty 50': 26000 };
@@ -93,6 +124,19 @@ globalThis.WebSocket = undefined;`);
     const [, o3] = await post('/api/manual/order', { key: 'NSE_FO|50', side: 'BUY', lots: 1 }); await until(async () => (await post('/api/trade/close', { key: 'book:manual:' + o3.trade.id }))[0] === 200, 'exit by hand');
     led = await j('/api/ledger'); assert.strictEqual(led.closed.filter(t => t.acct === 'manual').length, 2);
     assert.strictEqual((await post('/api/funds/set', { slot: 'manual', startBalance: 500000 }))[0], 200); assert.strictEqual((await me()).start, 500000);
+    // limit orders through the server
+    price['NSE_FO|50'] = 100; await sleep(4500);   // let the short quote cache pass
+    const lq = await j('/api/manual/quote?key=' + encodeURIComponent('NSE_FO|50') + '&limit=90'); assert.ok(lq.limit === 90 && lq.buy.resting && lq.buy.price === 90 && !lq.sell.resting && lq.sell.price === 99.5, JSON.stringify(lq));
+    assert.strictEqual((await post('/api/manual/order', { key: 'NSE_FO|50', side: 'BUY', lots: 1, type: 'LIMIT', limit: '' }))[0], 409, 'empty limit refused');
+    const [s4, o4] = await post('/api/manual/order', { key: 'NSE_FO|50', side: 'BUY', lots: 1, type: 'LIMIT', limit: 90 }); assert.ok(s4 === 200 && o4.order && !o4.trade, JSON.stringify(o4));
+    led = await j('/api/ledger'); assert.ok(led.orders.length === 1 && led.orders[0].limit === 90 && (await j('/api/acct?slot=manual')).orders.length === 1 && (await me()).open === 0);
+    assert.strictEqual((await post('/api/manual/cancel', { id: o4.order.id }, null))[0], 401);
+    child.kill('SIGKILL'); await sleep(500); start();
+    await until(async () => (await j('/api/ledger')).orders.length === 1, 'waiting order restored after a restart');
+    price['NSE_FO|50'] = 85; await until(async () => (await me()).open === 1, 'limit order filled by the server');
+    led = await j('/api/ledger'); assert.ok(led.orders.length === 0 && led.open.find(t => t.acct === 'manual').entry === 90, JSON.stringify(led.open));
+    const [, o5] = await post('/api/manual/order', { key: 'NSE_FO|50', side: 'BUY', lots: 1, type: 'LIMIT', limit: 40 });
+    assert.strictEqual((await post('/api/manual/cancel', { id: o5.order.id }))[0], 200); assert.strictEqual((await post('/api/manual/cancel', { id: o5.order.id }))[0], 404); assert.strictEqual((await j('/api/ledger')).orders.length, 0);
     assert.ok(!log.includes('man-token'), 'token never logged'); console.log('manual trading checks passed');
     if (process.env.KEEP_MS) { await post('/api/manual/order', { key: 'NSE_FO|50', side: 'BUY', lots: 1, stop: 90, tag: 'view' }); await sleep(+process.env.KEEP_MS); }
   } finally { child && child.kill('SIGKILL'); fake.close(); await sleep(300); try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { } }

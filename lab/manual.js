@@ -1,8 +1,11 @@
 'use strict';
-/* Your own paper trades: market orders you place by hand on real prices, to see how your analysis performs over time.
+/* Your own paper trades: market and limit orders you place by hand on real prices, to see how your analysis performs over time.
  * The account has the same shape as the bot accounts (so funds, history, backups and the dashboard treat it alike) but no strategy:
  * it only fills what you ask for, enforces your stop and target, and settles contracts that expire.
- * Fills: buy at the ask, sell at the bid (last price plus slippage when there is no book). Charges and margins are ESTIMATES:
+ * Fills: buy at the ask, sell at the bid (last price plus slippage when there is no book).
+ * Limit orders last for the day. One that is marketable when placed fills at once at the market price; one that waits fills AT its
+ * limit when the other side of the book reaches it or a later trade goes beyond it (a touch alone does not fill: queue place unknown).
+ * Prices are checked every few seconds, so a very brief spike can be missed. Charges and margins are ESTIMATES:
  * a broker's contract note and SPAN margin will differ.
  *
  * contract: { key, sym, seg, kind: 'EQ'|'FUT'|'CE'|'PE', units (money per 1.00 of price per lot), expiry 'YYYY-MM-DD'|null, strike, underKey }
@@ -62,6 +65,7 @@ function create(opts) {
     S = { v: 1, kind: 'manual', cfg: { currency: '₹', startBalance: start }, startedAt: Date.now(), positions: [], trades: [], log: [], equity: [{ t: 0, eq: start }], nextId: 1, peak: start, maxDD: 0, halted: null, candleIdx: 0, eqAt: 0,
       feed: { mode: 'live', name: 'upstox', note: 'your own paper trades on live prices' } };
   }
+  if (!S.orders) S.orders = [];   // waiting limit orders (accounts saved before limit orders have none)
   const log = (agent, level, msg) => { S.log.push({ ts: Date.now(), agent, level, msg }); if (S.log.length > 500) S.log.shift(); };
   const gross = p => p.side * ((p.price != null ? p.price : p.entry) - p.entry) * p.c.units * p.lots;
   const pnlOf = p => gross(p) - p.entryFee;
@@ -69,34 +73,76 @@ function create(opts) {
   const unrealized = () => S.positions.reduce((a, p) => a + pnlOf(p), 0);
   const equity = () => S.cfg.startBalance + realized() + unrealized();
   const used = () => S.positions.reduce((a, p) => a + p.margin, 0);
-  const free = () => equity() - used();
+  const reserved = () => S.orders.reduce((a, o) => a + o.reserve, 0);   // money held back for waiting limit orders
+  const free = () => equity() - used() - reserved();
+  const words = (c, side, lots) => (side > 0 ? 'BUY ' : 'SELL ') + c.sym + ' × ' + lots + (c.units > 1 ? ' lot' + (lots > 1 ? 's' : '') + ' of ' + c.units : '');
   const money = v => (v < 0 ? '−₹' : '₹') + Math.abs(Math.round(v * 100) / 100).toLocaleString('en-IN');
 
-  /* what an order would cost right now (used by the order sheet and by open) */
-  function preview(c, side, lots, q, underPrice, now) {
-    const price = fillPrice(c, side, q, now || Date.now());
+  /* what an order would cost right now (used by the order sheet). With a limit: at the market when marketable, else at the limit. */
+  function preview(c, side, lots, q, underPrice, now, limit) {
+    const market = fillPrice(c, side, q, now || Date.now()), resting = limit > 0 && !(market != null && side * (limit - market) >= 0);
+    const price = resting ? limit : market;
     if (price == null) return { price: null, free: free() };
-    return { price, fee: charges(c, side, price, lots), margin: marginFor(c, side, price, lots, underPrice), value: price * c.units * lots, free: free() };
+    return { price, resting, fee: charges(c, side, price, lots), margin: marginFor(c, side, price, lots, underPrice), value: price * c.units * lots, free: free() };
+  }
+  function addPosition(o, price, q, underPrice, now) {
+    const fee = charges(o.c, o.side, price, o.lots), margin = marginFor(o.c, o.side, price, o.lots, underPrice);
+    const p = { id: o.id, c: o.c, side: o.side, lots: o.lots, entry: price, entryFee: fee, margin, stop: o.stop, target: o.target, why: o.why, tag: o.tag, openTs: now, price: q.ltp, under: underPrice || null, priceAt: now };
+    S.positions.push(p);
+    log('Executor', 'trade', words(o.c, o.side, o.lots) + ' @ ' + price + (o.limit ? ' (limit ' + o.limit + ')' : '') + ' · set aside ' + money(margin) + ' · charges ' + money(fee));
+    return p;
   }
   function open(order, c, q, underPrice, now) {
     now = now || Date.now();
     if (!c || SEGMENTS.indexOf(c.seg) < 0 || !(c.units > 0)) return { ok: false, error: 'this instrument cannot be paper traded' };
     const side = order.side === 'BUY' ? 1 : order.side === 'SELL' ? -1 : 0, lots = +order.lots, stop = num(order.stop), target = num(order.target);
+    const type = order.type == null ? 'MARKET' : order.type, limit = type === 'LIMIT' ? num(order.limit) : null;
     if (!side) return { ok: false, error: 'side must be BUY or SELL' };
+    if (type !== 'MARKET' && type !== 'LIMIT') return { ok: false, error: 'order type must be MARKET or LIMIT' };
+    if (type === 'LIMIT' && !(limit > 0 && isFinite(limit))) return { ok: false, error: 'a limit order needs a limit price above zero' };   // never fall back to a market order
     if (!Number.isInteger(lots) || lots < 1 || lots > 100000) return { ok: false, error: 'quantity must be a whole number of at least 1' };
     if (c.kind === 'EQ' && side < 0) return { ok: false, error: 'cash shares can only be bought here (selling short needs a future or an option)' };
     if (c.expiry && c.expiry < DAY(now)) return { ok: false, error: 'this contract has expired' };
     if (!marketOpen(c.seg, now)) return { ok: false, error: 'the market for this instrument is closed. Orders fill only on live prices.' };
-    const price = fillPrice(c, side, q, now);
-    if (price == null) return { ok: false, error: 'no live price for this instrument right now (not traded today, or the feed is behind)' };
+    const market = fillPrice(c, side, q, now), resting = type === 'LIMIT' && !(market != null && side * (limit - market) >= 0);
+    if (!resting && market == null) return { ok: false, error: 'no live price for this instrument right now (not traded today, or the feed is behind)' };
     if ((stop != null && !isFinite(stop)) || (target != null && !isFinite(target))) return { ok: false, error: 'stop and target must be numbers' };
-    const bad = levelProblem(side, price, stop, target); if (bad) return { ok: false, error: bad };
+    const price = resting ? limit : market;
+    const bad = levelProblem(side, price, stop, target); if (bad) return { ok: false, error: resting ? bad.replace('the current price', 'the limit price') : bad };
     const fee = charges(c, side, price, lots), margin = marginFor(c, side, price, lots, underPrice);
     if (margin + fee > free()) return { ok: false, error: 'not enough free money: needs about ' + money(margin + fee) + ', free ' + money(free()) };
-    const p = { id: S.nextId++, c, side, lots, entry: price, entryFee: fee, margin, stop, target, why: text(order.why, 400) || null, tag: text(order.tag, 40) || null, openTs: now, price: q.ltp, under: underPrice || null, priceAt: now };
-    S.positions.push(p);
-    log('Executor', 'trade', (side > 0 ? 'BUY ' : 'SELL ') + c.sym + ' × ' + lots + (c.units > 1 ? ' lot' + (lots > 1 ? 's' : '') + ' of ' + c.units : '') + ' @ ' + price + ' · set aside ' + money(margin) + ' · charges ' + money(fee));
-    return { ok: true, p };
+    const o = { id: S.nextId, c, side, lots, limit, stop, target, why: text(order.why, 400) || null, tag: text(order.tag, 40) || null };
+    if (resting) {
+      if (S.orders.length >= 50) return { ok: false, error: 'too many waiting orders: cancel some first' };
+      S.nextId++; Object.assign(o, { ts: now, day: DAY(now), reserve: margin + fee, under: underPrice || null }); S.orders.push(o);
+      log('Executor', 'info', 'LIMIT ' + words(c, side, lots) + ' @ ' + limit + ' waiting · held ' + money(o.reserve));
+      return { ok: true, order: o };
+    }
+    S.nextId++;
+    return { ok: true, p: addPosition(o, price, q, underPrice, now) };
+  }
+  function drop(o, why) { S.orders = S.orders.filter(x => x !== o); log('Executor', 'info', 'LIMIT ' + words(o.c, o.side, o.lots) + ' @ ' + o.limit + ' ' + why); }
+  function cancel(id, why) {
+    const o = S.orders.find(x => x.id === id); if (!o) return { ok: false, code: 404, error: 'this order is no longer waiting (filled, cancelled or expired)' };
+    drop(o, why || 'cancelled by you'); return { ok: true, order: o };
+  }
+  /* waiting orders: fill, or remove at the end of their day */
+  function checkOrders(quotes, now) {
+    let changed = false;
+    for (const o of S.orders.slice()) {
+      if (o.day !== DAY(now) || !marketOpen(o.c.seg, now) || (o.c.expiry && o.c.expiry < DAY(now))) { drop(o, 'expired unfilled (day order)'); changed = true; continue; }
+      const q = quotes[o.c.key], u = o.c.underKey && quotes[o.c.underKey]; if (u && u.ltp > 0) o.under = u.ltp;
+      // only prices seen after the order was placed count: an older trade or quote could not have filled it
+      if (!q || !(q.ltp > 0) || !(q.at >= o.ts) || !(now - q.at <= 90e3)) continue;
+      const book = o.side > 0 ? q.ask : q.bid;
+      const reached = book > 0 && o.side * (o.limit - book) >= 0;
+      const traded = q.ltt > o.ts && DAY(q.ltt) === DAY(now) && o.side * (o.limit - q.ltp) > 0;
+      if (!reached && !traded) continue;
+      const need = charges(o.c, o.side, o.limit, o.lots) + marginFor(o.c, o.side, o.limit, o.lots, o.under);
+      if (need > free() + o.reserve + 0.01) { drop(o, 'cancelled: not enough free money at fill time'); changed = true; continue; }
+      S.orders = S.orders.filter(x => x !== o); addPosition(o, o.limit, q, o.under, now); changed = true;
+    }
+    return changed;
   }
   function settle(p, exit, fee, reason, now) {
     const pnl = p.side * (exit - p.entry) * p.c.units * p.lots - p.entryFee - fee, risk = p.stop0 != null ? p.stop0 : p.stop, riskAmt = risk != null && p.side * (p.entry - risk) > 0 ? p.side * (p.entry - risk) * p.c.units * p.lots : null;
@@ -125,7 +171,7 @@ function create(opts) {
   }
   /* new prices (key -> quote): mark positions, apply stops and targets, settle what has expired */
   function tick(quotes, now) {
-    now = now || Date.now(); let changed = false;
+    now = now || Date.now(); let changed = checkOrders(quotes, now);   // first, so a new fill meets its stop on the same prices
     for (const p of S.positions.slice()) {
       const q = quotes[p.c.key], u = p.c.underKey && quotes[p.c.underKey];
       if (u && u.ltp > 0) p.under = u.ltp;
@@ -150,7 +196,7 @@ function create(opts) {
   }
   function metrics() {
     const t = S.trades, wins = t.filter(x => x.pnl > 0), losses = t.filter(x => x.pnl <= 0), gw = wins.reduce((a, x) => a + x.pnl, 0), gl = -losses.reduce((a, x) => a + x.pnl, 0), eq = equity();
-    return { equity: eq, cash: free(), positionsValue: used(), realized: realized(), unrealized: unrealized(), totalPnl: eq - S.cfg.startBalance, totalPnlPct: (eq - S.cfg.startBalance) / S.cfg.startBalance,
+    return { equity: eq, cash: free(), reserved: reserved(), positionsValue: used(), realized: realized(), unrealized: unrealized(), totalPnl: eq - S.cfg.startBalance, totalPnlPct: (eq - S.cfg.startBalance) / S.cfg.startBalance,
       trades: t.length, wins: wins.length, losses: losses.length, winRate: t.length ? wins.length / t.length : 0, profitFactor: gl > 0 ? gw / gl : (gw > 0 ? 99 : 0), avgWin: wins.length ? gw / wins.length : 0, avgLoss: losses.length ? -gl / losses.length : 0,
       expectancy: t.length ? realized() / t.length : 0, fees: t.reduce((a, x) => a + x.fees, 0) + S.positions.reduce((a, p) => a + p.entryFee, 0), maxDD: S.maxDD, best: t.length ? Math.max(...t.map(x => x.pnl)) : 0, worst: t.length ? Math.min(...t.map(x => x.pnl)) : 0, interest: 0 };
   }
@@ -160,8 +206,8 @@ function create(opts) {
     return Object.values(g).map(x => ({ tag: x.tag, trades: x.trades, wins: x.wins, pnl: x.pnl, avgR: x.rN ? x.rSum / x.rN : null })).sort((a, b) => b.trades - a.trades);
   }
   return {
-    state: S, preview, open, exitAt, update, tick, metrics, byTag, log,
-    keys: () => { const k = new Set(); S.positions.forEach(p => { k.add(p.c.key); if (p.c.underKey && p.c.underKey.indexOf('MCX_COM') !== 0) k.add(p.c.underKey); }); return Array.from(k); },
+    state: S, preview, open, cancel, exitAt, update, tick, metrics, byTag, log,
+    keys: () => { const k = new Set(); S.positions.concat(S.orders).forEach(p => { k.add(p.c.key); if (p.c.underKey && p.c.underKey.indexOf('MCX_COM') !== 0) k.add(p.c.underKey); }); return Array.from(k); },
     snapshot: () => ({ currency: '₹', startBalance: S.cfg.startBalance, positions: [], trades: S.trades.slice(-80).reverse(), log: S.log.slice(-150).reverse(), equity: S.equity, metrics: metrics(), feed: S.feed, symbols: {}, analysis: {}, candleIdx: 0, warmup: 0, halted: null, cfg: S.cfg }),
     exportLearn: () => null
   };

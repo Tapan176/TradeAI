@@ -333,7 +333,7 @@ async function tickNse(sl) {
   const closing = t.mins >= 920 && b.state.lastClosed !== t.date;   // evaluate ~15:20 IST, fill near the close
   b.step(1, { prices: q.px, newCandle: closing });
   if (closing) b.state.lastClosed = t.date;
-  b.state.feed.note = 'LIVE NSE indices · last update ' + new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST'; sl.lastPollOk = Date.now(); sl.failStreak = 0;
+  b.state.feed.note = 'LIVE NSE indices · last update ' + new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST' + (UPX.configured() && !UPXF.status().connected ? ' · live stream down, prices every 30 s only' : ''); sl.lastPollOk = Date.now(); sl.failStreak = 0;
 }
 
 /* ---------- F&O slot: index futures + options (paper) ---------- */
@@ -539,14 +539,15 @@ async function manualQuotes(keys) {
 }
 async function tickManual(sl) {
   const bot = sl.bot, S = bot.state, now = Date.now();
-  if (!S.positions.length) { sl.lastPollOk = now; S.feed.note = 'your own paper trades · no open position'; return; }
+  const held = S.positions.concat(S.orders);
+  if (!held.length) { sl.lastPollOk = now; S.feed.note = 'your own paper trades · no open position'; return; }
   const keys = bot.keys(); if (UPX.configured()) UPXF.subscribe(keys, { mode: 'full', ttl: 10 * 60e3 });
-  const today = istNow().date, live = S.positions.some(p => MANUAL.marketOpen(p.c.seg, now)), expiring = S.positions.some(p => p.c.expiry && p.c.expiry <= today);
+  const today = istNow().date, live = held.some(p => MANUAL.marketOpen(p.c.seg, now)), expiring = held.some(p => p.c.expiry && p.c.expiry <= today);
   let q = {};
   if (UPX.configured() && (live || expiring || now - (sl.lastPollOk || 0) > 10 * 60e3)) q = await manualQuotes(keys);
   const changed = bot.tick(q, now);
   if (live || expiring) sl.lastPollOk = now; sl.failStreak = 0;
-  S.feed.note = !UPX.configured() ? 'needs UPSTOX_TOKEN on the server for live prices' : live ? 'live prices · stops and targets are checked every few seconds' : 'markets for your open trades are closed';
+  S.feed.note = !UPX.configured() ? 'needs UPSTOX_TOKEN on the server for live prices' : live ? 'live prices · limit orders, stops and targets are checked every few seconds' : 'markets for your open trades are closed';
   if (changed) { await persist('manual', S); }
 }
 const MQ = { at: 0, n: 0 };   // the quote endpoint is public: a ceiling on what viewers can spend of the Upstox quota
@@ -562,8 +563,8 @@ async function manualQuote(url) {
   if (!slots.manual || !slots.manual.bot) return { code: 503, error: 'paper orders need UPSTOX_TOKEN on the server' };
   if (Date.now() - MQ.at > 60000) { MQ.at = Date.now(); MQ.n = 0; } if (++MQ.n > 150) return { code: 429, error: 'too many price requests, try again in a minute' };
   const x = await manualLookup(manualKey(url.searchParams.get('key'))); if (x.error) return x;
-  const lots = Math.max(1, Math.min(100000, Math.floor(+url.searchParams.get('lots') || 1))), bot = slots.manual.bot, now = Date.now();
-  return { contract: x.c, quote: x.q, underPrice: x.under, marketOpen: MANUAL.marketOpen(x.c.seg, now), lots, buy: bot.preview(x.c, 1, lots, x.q, x.under, now), sell: x.c.kind === 'EQ' ? null : bot.preview(x.c, -1, lots, x.q, x.under, now), free: bot.metrics().cash };
+  const lots = Math.max(1, Math.min(100000, Math.floor(+url.searchParams.get('lots') || 1))), limit = +url.searchParams.get('limit') > 0 ? +url.searchParams.get('limit') : null, bot = slots.manual.bot, now = Date.now();
+  return { contract: x.c, quote: x.q, underPrice: x.under, marketOpen: MANUAL.marketOpen(x.c.seg, now), lots, limit, buy: bot.preview(x.c, 1, lots, x.q, x.under, now, limit), sell: x.c.kind === 'EQ' ? null : bot.preview(x.c, -1, lots, x.q, x.under, now, limit), free: bot.metrics().cash };
 }
 
 /* ---------- strategy registry: what exists, what trades, what is under test, what was rejected ---------- */
@@ -677,6 +678,7 @@ function slotPositions() {
     try {
       if (n === 'manual') {
         const now = Date.now();
+        out.orders = S.orders.map(o => ({ id: o.id, symbol: o.c.sym, chart: o.c.key, side: o.side > 0 ? 'BUY' : 'SELL', qty: o.lots, lotSize: o.c.units > 1 ? o.c.units : null, limit: o.limit, stop: o.stop, target: o.target, held: o.reserve, ts: o.ts }));
         out.positions = S.positions.map(p => { const risk = p.stop != null && p.side * (p.entry - p.stop) > 0 ? p.side * (p.entry - p.stop) * p.c.units * p.lots : null, pnl = p.side * ((p.price != null ? p.price : p.entry) - p.entry) * p.c.units * p.lots - p.entryFee;
           return { id: p.id, symbol: p.c.sym, name: p.c.sym, chart: p.c.key, manual: true, side: p.side > 0 ? 'LONG' : 'SHORT', strategy: p.tag || 'manual', qty: p.lots, lotSize: p.c.units > 1 ? p.c.units : null, entry: p.entry, price: p.price, stop: p.stop, tp: p.target, noTarget: p.target == null, pnl, pnlPct: p.margin > 0 ? pnl / p.margin : null, margin: p.margin, risk, why: p.why, openTs: p.openTs,
             cantExit: MANUAL.marketOpen(p.c.seg, now) ? null : 'the market for this instrument is closed. Exit works while it is open, so the fill uses a real price.' }; });
@@ -731,8 +733,9 @@ function ledgerAccounts() {
 /* full: every stored closed trade (for the CSV download). Otherwise the newest LEDGER_NEWEST overall plus each account's newest LEDGER_EACH, so a quiet account is never crowded out. */
 const LEDGER_NEWEST = 400, LEDGER_EACH = 40;
 function ledger(full) {
-  const open = [], closed = [];
+  const open = [], closed = []; let orders = [];
   slotPositions().forEach(x => {
+    if (x.orders) orders = x.orders;
     if (x.slot === 'practice' || !x.ready) return; const S = slots[x.slot].bot.state, raw = {}; (S.positions || []).forEach(p => { raw[p.id] = p; });
     const blocked = priceProblem(x.slot), age = slots[x.slot].lastPollOk ? Math.round((Date.now() - slots[x.slot].lastPollOk) / 1000) : null;
     const base = p => ({ key: 'book:' + x.slot + ':' + p.id, kind: 'book', acct: x.slot, acctName: x.label.split(' · ')[0], cur: x.currency, symbol: p.symbol || p.und, strategy: p.strategy || null });
@@ -749,7 +752,7 @@ function ledger(full) {
   closed.sort((a, b) => (b.closeTs || 0) - (a.closeTs || 0));
   const seen = {}, shown = full ? closed : closed.filter((t, i) => { seen[t.acct] = (seen[t.acct] || 0) + 1; return i < LEDGER_NEWEST || seen[t.acct] <= LEDGER_EACH; });
   const accounts = ledgerAccounts();
-  return { ts: Date.now(), open, closed: shown, accounts, totalClosed: accounts.reduce((a, x) => a + x.by.reduce((b, c) => b + c.n, 0), 0) };
+  return { ts: Date.now(), open, closed: shown, orders, accounts, totalClosed: accounts.reduce((a, x) => a + x.by.reduce((b, c) => b + c.n, 0), 0) };
 }
 
 /* ---------- live stream: one SSE channel that pushes money + positions + prices the moment they change ---------- */
@@ -764,7 +767,7 @@ async function liveLoop() {
     else if (Date.now() - liveBeat > 8000) { liveBeat = Date.now(); const d = 'data: {"hb":1,"ts":' + Date.now() + '}\n\n'; liveClients.forEach(c => { try { c.write(d); } catch (e) { liveClients.delete(c); } }); }
   } catch (e) { console.error('live', e.message); } finally { liveBusy = false; }
 }
-setInterval(liveLoop, +process.env.LIVE_MS || 2000);
+setInterval(liveLoop, +process.env.LIVE_MS || 1000);
 function push(sl) { if (!sl.clients.size) return; const d = 'data: ' + body(sl) + '\n\n'; sl.clients.forEach(c => { try { c.write(d); } catch (e) { sl.clients.delete(c); } }); }
 const authed = (req, url) => TOKEN && (req.headers['x-admin-token'] === TOKEN || url.searchParams.get('token') === TOKEN);
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml' };
@@ -773,20 +776,22 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const send = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
   const sl = slots[url.searchParams.get('bot') || (slots.nse ? 'nse' : slots.india ? 'india' : Object.keys(slots)[0])];
-  if (url.pathname === '/healthz') return send(200, { ok: true, up: process.uptime() | 0, slots: summary().map(s => ({ slot: s.slot, ready: s.ready, feed: s.feed })) });
+  if (url.pathname === '/healthz') { const st = UPXF.status(); return send(200, { ok: true, up: process.uptime() | 0, stream: { connected: st.connected, silentSec: st.lastMsgAt ? Math.round((Date.now() - st.lastMsgAt) / 1000) : null }, slots: summary().map(s => ({ slot: s.slot, ready: s.ready, feed: s.feed })) }); }
   if (url.pathname === '/api/slots') return send(200, summary());
   if (url.pathname === '/api/positions') return send(200, slotPositions());
   if (url.pathname === '/api/manual/quote') { try { const r = await manualQuote(url); return send(r.error ? r.code || 400 : 200, r); } catch (e) { return send(502, { error: String(e.message || e).slice(0, 200) }); } }
-  if (req.method === 'POST' && (url.pathname === '/api/manual/order' || url.pathname === '/api/manual/update')) {   // your own paper orders. Admin token in the header only.
+  if (req.method === 'POST' && (url.pathname === '/api/manual/order' || url.pathname === '/api/manual/update' || url.pathname === '/api/manual/cancel')) {   // your own paper orders. Admin token in the header only.
     if (!TOKEN || req.headers['x-admin-token'] !== TOKEN) return send(401, { error: TOKEN ? 'missing/invalid ADMIN_TOKEN' : 'ADMIN_TOKEN is not set on the server' });
     const sl2 = slots.manual; if (!sl2 || !sl2.bot) return send(503, { error: 'paper orders need UPSTOX_TOKEN on the server' });
     let b = ''; for await (const ch of req) { b += ch; if (b.length > 3000) break; }
     let j; try { j = JSON.parse(b || '{}'); } catch (e) { return send(400, { error: 'send JSON' }); }
     try {
       if (url.pathname === '/api/manual/update') { const r = sl2.bot.update(+j.id, j); if (!r.ok) return send(r.code || 400, r); await persist('manual', sl2.bot.state); push(sl2); return send(200, { ok: true }); }
+      if (url.pathname === '/api/manual/cancel') { const r = sl2.bot.cancel(+j.id); if (!r.ok) return send(r.code || 400, r); await persist('manual', sl2.bot.state); push(sl2); return send(200, { ok: true }); }
       const x = await manualLookup(manualKey(j.key)); if (x.error) return send(x.code, { error: x.error });
       const r = sl2.bot.open(j, x.c, x.q, x.under); if (!r.ok) return send(409, r);
       await persist('manual', sl2.bot.state); push(sl2);
+      if (r.order) return send(200, { ok: true, order: { id: r.order.id, symbol: r.order.c.sym, side: j.side, lots: r.order.lots, limit: r.order.limit, held: r.order.reserve } });
       return send(200, { ok: true, trade: { id: r.p.id, symbol: r.p.c.sym, side: j.side, lots: r.p.lots, entry: r.p.entry, margin: r.p.margin, fee: r.p.entryFee } });
     } catch (e) { console.error('manual order', e.message); return send(502, { error: String(e.message || e).slice(0, 200) }); }
   }
@@ -807,7 +812,7 @@ const server = http.createServer(async (req, res) => {
         trades: (S.trades || []).slice(-120).reverse().map(t => ({ id: t.id, symbol: t.symbol, strategy: t.strategy, dir: t.dir || 'LONG', segment: t.segment || null, entry: t.entry, exit: t.exit, pnl: t.pnl, pnlPct: t.pnlPct, r: t.r, fees: t.fees, reason: t.reason, held: t.held, openTs: t.openTs || null, closeTs: t.closeTs || null, legs: t.legs && t.legs.length > 1 ? t.legs.length : null })),
         log: (S.log || []).slice(-80).reverse().map(l => ({ ts: l.ts, agent: l.agent, level: l.level, msg: String(l.msg || '').slice(0, 300) })),
         edit: bookEdit(n, s) });
-      if (n === 'manual') out.byTag = s.bot.byTag();
+      if (n === 'manual') { out.byTag = s.bot.byTag(); out.orders = (slotPositions().filter(x => x.slot === n)[0] || {}).orders || []; }
     } catch (e) { out.err = String(e.message || e); }
     return send(200, out);
   }
@@ -961,7 +966,8 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/pause') { sl.paused = true; return send(200, { paused: true }); }
     if (url.pathname === '/api/resume') { sl.paused = false; return send(200, { paused: false }); }
     if (url.pathname === '/api/closeall' && sl.name === 'manual' && sl.bot) {   // each at its own live price; closed markets stay open
-      let n = 0; try { const q = await manualQuotes(sl.bot.keys()); for (const p of sl.bot.state.positions.slice()) if (sl.bot.exitAt(p.id, q[p.c.key], 'Closed by you (close all)').ok) n++; } catch (e) { return send(502, { error: e.message }); }
+      let n = 0; sl.bot.state.orders.slice().forEach(o => sl.bot.cancel(o.id, 'cancelled (close all)'));   // or they would open new positions later
+      try { const q = await manualQuotes(sl.bot.keys()); for (const p of sl.bot.state.positions.slice()) if (sl.bot.exitAt(p.id, q[p.c.key], 'Closed by you (close all)').ok) n++; } catch (e) { return send(502, { error: e.message }); }
       await saveAll(); return send(200, { closed: n, stillOpen: sl.bot.state.positions.length });
     }
     if (url.pathname === '/api/closeall') { const n = sl.bot ? sl.bot.closeAll('Closed manually (admin)') : 0; await saveAll(); return send(200, { closed: n }); }
@@ -1012,7 +1018,7 @@ async function saveAll() { for (const n of Object.keys(slots)) { const s = slots
 /* Push account state to the vault soon after any trade opens or closes. A restart or deploy restores from the vault, and the
  * 150-minute snapshot alone could bring back hours-old accounts (trades lost, or closed trades reappearing as open). */
 const tradeSig = {}; let tradeSave = null;
-function bookSig(S) { if (!S) return ''; const T = S.trades || [], O = S.positions || []; return T.length + ':' + (T.length ? T[T.length - 1].id : '') + ':' + O.map(p => p.id).join(','); }
+function bookSig(S) { if (!S) return ''; const T = S.trades || [], O = S.positions || []; return T.length + ':' + (T.length ? T[T.length - 1].id : '') + ':' + O.map(p => p.id).join(',') + (S.orders ? ':' + S.orders.map(o => o.id).join(',') : ''); }
 function labSig() { const B = LAB.state && LAB.state.bots; return B ? Object.keys(B).map(k => B[k].trades.length + '/' + B[k].seq).join('|') : ''; }
 function watchTrades() {
   const now = {}; if (tradeSig.lab !== undefined) now.lab = labSig(); Object.keys(slots).forEach(n => { if (n !== 'practice' && slots[n].bot) now[n] = bookSig(slots[n].bot.state); });

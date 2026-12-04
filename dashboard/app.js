@@ -631,7 +631,7 @@ function acctHead(slot,sub){
 }
 function acctOverview(d){
   var m=d.metrics||{},c=d.currency||'$',r=d.risk||{},h='';
-  if(d.slot==='manual')h+='<div class="card"><h2>Place a paper trade</h2><div class="sub" style="margin-bottom:8px">Find a stock, future or option in Charts and tap Trade, or tap a price in the Option chain.</div><div class="fbtns"><button data-tab="charts">Charts</button><button data-tab="chain">Option chain</button></div></div>';
+  if(d.slot==='manual')h+='<div class="card"><h2>Place a paper trade</h2><div class="sub" style="margin-bottom:8px">Find a stock, future or option in Charts and tap Trade, or tap a price in the Option chain.</div><div class="fbtns"><button data-tab="charts">Charts</button><button data-tab="chain">Option chain</button></div></div>'+ordersCard(d.orders);
   h+='<div class="bptiles">'+bpTile('Account value',money(c,m.equity),'started with '+money(c,d.start))+bpTile('Profit / loss',plPct(m.pnlPct),(m.pnl>=0?'+':'−')+c+num(Math.abs(m.pnl||0),Math.abs(m.pnl||0)<100?2:0)+' after fees',plCls(m.pnl))+
     bpTile('Free cash',money(c,m.cash),'not in positions')+bpTile('In positions',money(c,m.inPositions),(d.positions||[]).length+' open'+(r.maxPositions?' of '+r.maxPositions:''))+
     bpTile('Closed trades',String(m.trades||0),m.trades<30?'tiny sample — do not rank yet':'')+bpTile('Win rate',m.trades?Math.round(m.winRate*100)+'%':'–',m.trades?'profit factor '+(m.pf>=99?'∞':(m.pf||0).toFixed(2)):'')+
@@ -644,7 +644,7 @@ function acctOverview(d){
   return h+'<div style="margin-top:8px">'+notes.join(' ')+'</div>';
 }
 function acctPositions(d){var c=d.currency||'$',P=d.positions||[];
-  return '<div class="card"><h2>Open positions · '+P.length+'</h2>'+(P.length?P.map(function(p){var pc=p.pnl==null?'':p.pnl>0?'pos2':p.pnl<0?'neg2':'';return '<button class="pos" data-tk="book:'+esc(d.slot)+':'+esc(p.id)+'"><div class="row"><b>'+esc(p.side||'LONG')+' '+esc(p.name||p.symbol)+'</b><span class="num '+pc+'">'+(p.pnl==null?'–':(p.pnl>0?'+':p.pnl<0?'−':'')+c+num(Math.abs(p.pnl),Math.abs(p.pnl)<100?2:0))+(p.pnlPct!=null?' · '+(p.pnlPct*100).toFixed(2)+'%':'')+'</span></div><div class="sub num">in '+c+num(p.entry,2)+' · now '+(p.price==null?'–':c+num(p.price,2))+(p.stop!=null?' · stop '+num(p.stop,2):'')+(p.noTarget?' · no price target (exits on stop or signal)':p.tp!=null?' · target '+num(p.tp,2):'')+(p.strategy?' · '+esc(tStrat(p.strategy)):'')+(p.openTs?' · opened '+istMs(p.openTs):'')+(p.legsText?' · '+esc(p.legsText):'')+'</div></button>'}).join(''):'<div class="sub">No open positions.</div>')+'</div>'}
+  return ordersCard(d.orders)+'<div class="card"><h2>Open positions · '+P.length+'</h2>'+(P.length?P.map(function(p){var pc=p.pnl==null?'':p.pnl>0?'pos2':p.pnl<0?'neg2':'';return '<button class="pos" data-tk="book:'+esc(d.slot)+':'+esc(p.id)+'"><div class="row"><b>'+esc(p.side||'LONG')+' '+esc(p.name||p.symbol)+'</b><span class="num '+pc+'">'+(p.pnl==null?'–':(p.pnl>0?'+':p.pnl<0?'−':'')+c+num(Math.abs(p.pnl),Math.abs(p.pnl)<100?2:0))+(p.pnlPct!=null?' · '+(p.pnlPct*100).toFixed(2)+'%':'')+'</span></div><div class="sub num">in '+c+num(p.entry,2)+' · now '+(p.price==null?'–':c+num(p.price,2))+(p.stop!=null?' · stop '+num(p.stop,2):'')+(p.noTarget?' · no price target (exits on stop or signal)':p.tp!=null?' · target '+num(p.tp,2):'')+(p.strategy?' · '+esc(tStrat(p.strategy)):'')+(p.openTs?' · opened '+istMs(p.openTs):'')+(p.legsText?' · '+esc(p.legsText):'')+'</div></button>'}).join(''):'<div class="sub">No open positions.</div>')+'</div>'}
 function acctTrades(d){var c=d.currency||'$',T=d.trades||[];
   return '<div class="card"><h2>Closed trades (IST)</h2>'+(T.length?'<div class="hint" style="margin-bottom:6px">Latest '+T.length+', newest first. <a href="#activity" data-tab="activity" data-tpickgo="'+esc(d.slot)+'">Search and download them in Trades</a>.</div>'+T.map(function(t){var pc=t.pnl>0?'pos2':t.pnl<0?'neg2':'';return '<button class="pos" data-tk="book:'+esc(d.slot)+':'+esc(t.id)+'"><div class="row"><b>'+esc(t.dir)+' '+esc(t.symbol)+(t.legs?' <span class="mut">· '+t.legs+' legs</span>':'')+'</b><span class="num '+pc+'">'+(t.pnl>0?'+':t.pnl<0?'−':'')+c+num(Math.abs(t.pnl),Math.abs(t.pnl)<100?2:0)+(t.pnlPct!=null?' · '+(t.pnlPct*100).toFixed(2)+'%':'')+'</span></div><div class="sub num">'+istMs(t.openTs)+' → '+istMs(t.closeTs)+' · '+esc(tStrat(t.strategy))+' · '+esc(t.reason||'')+(t.fees?' · fees '+c+num(t.fees,2):'')+'</div></button>'}).join(''):'<div class="sub">No closed trades yet.</div>')+'</div>'}
 function acctLog(d){var G=d.log||[];
@@ -779,7 +779,7 @@ function ledIsOpen(t){return t.closeTs==null&&t.exit==null}
 /* the live stream carries fresh prices of open positions: fold them in without waiting for the next full load */
 function ledLive(j){
   /* reload only when the set of open positions changes (that is when a trade opens or closes) */
-  if(j.pos&&j.lab){var sig=j.pos.filter(function(s){return s.slot!=='practice'}).map(function(s){return s.slot+':'+(s.positions||[]).map(function(p){return p.id}).join(',')}).join('|')+'#'+(j.lab.positions||[]).map(function(p){return p.id}).sort().join(',');if(LED.sig&&LED.sig!==sig)LED.at=0;LED.sig=sig}
+  if(j.pos&&j.lab){var sig=j.pos.filter(function(s){return s.slot!=='practice'}).map(function(s){return s.slot+':'+(s.positions||[]).map(function(p){return p.id}).join(',')+':'+(s.orders||[]).map(function(o){return o.id}).join(',')}).join('|')+'#'+(j.lab.positions||[]).map(function(p){return p.id}).sort().join(',');if(LED.sig&&LED.sig!==sig)LED.at=0;LED.sig=sig}
   if(!LED.d)return;var by={};LED.d.open.forEach(function(t){by[t.key]=t});
   var up=function(t,price,pnl,r,pct){if(!t)return;if(price!=null)t.price=price;if(pnl!=null)t.pnl=pnl;if(r!=null)t.r=r;if(pct!=null)t.pnlPct=pct};
   if(j.pos)j.pos.forEach(function(s){(s.positions||[]).forEach(function(p){var t=by['book:'+s.slot+':'+p.id];up(t,p.price,p.pnl,t&&t.risk&&p.pnl!=null?p.pnl/t.risk:null,p.pnlPct)})});
@@ -877,7 +877,7 @@ function actPaint(force){
   var open=APP.actk==='open',list=ledFiltered(open),h='',total=APP.tq.trim()?ledFiltered(false).length:tItems(false).reduce(function(a,s){return a+s.n},0);
   var o=$('#tn_open'),c=$('#tn_closed');if(o)o.textContent=LED.d?ledFiltered(true).length:'';if(c)c.textContent=LED.d?total:'';
   var sh=tradeStats(open);if(el.__sh!==sh){el.__sh=sh;$('#tstats').innerHTML=sh}
-  var bh=tByAccount(open);if(el.__bh!==bh){el.__bh=bh;setHTML($('#tbyacc'),bh)}
+  var bh=(open&&LED.d&&(APP.tacct==='ALL'||APP.tacct==='manual')?ordersCard(LED.d.orders):'')+tByAccount(open);if(el.__bh!==bh){el.__bh=bh;setHTML($('#tbyacc'),bh)}
   $('#tfresh').innerHTML=freshLine();
   if(!LED.d)h=LED.err?'':'<div class="skel" style="height:220px"></div>';
   else if(!list.length)h='<div class="card sub">'+(open?'No open positions match.':total?'These trades are older than the list on this page. Download CSV to see them.':'No closed trades match. Accounts that follow trends can hold positions for weeks before the first one closes.')+'</div>';
@@ -906,21 +906,22 @@ document.addEventListener('input',function(e){if(e.target&&e.target.id==='tsearc
 
 /* ---------- your own paper orders: one sheet to place a trade, one to move its stop or target ---------- */
 var ORD={key:null,d:null,busy:false,err:'',sending:false,at:0};
-(function(){var s=document.createElement('style');s.textContent='.ordf{display:grid;gap:10px;margin-top:10px}.ordf label{display:grid;gap:4px;font-size:12px;color:var(--ink2)}.ordf input,.ordf textarea{min-height:42px;font:inherit;font-size:16px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);padding:8px 10px;width:100%;box-sizing:border-box}.ordf textarea{min-height:62px}.ordrow{display:grid;grid-template-columns:1fr 1fr;gap:8px}.ordside{display:grid;grid-template-columns:1fr 1fr;gap:8px}.ordside button,.ordgo{min-height:46px;border-radius:12px;border:1px solid var(--line);background:var(--chip);color:var(--ink);font:inherit;font-weight:800}.ordside button.on.b{background:rgba(42,120,214,.22);border-color:#2a78d6}.ordside button.on.s{background:rgba(224,114,15,.2);border-color:#e0720f}.ordgo:disabled{opacity:.5}.ordq{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;text-align:center}.ordq div{border:1px solid var(--line);border-radius:10px;padding:6px}.ordq small{display:block;color:var(--ink2);font-size:11px}';document.head.appendChild(s)})();
+(function(){var s=document.createElement('style');s.textContent='.ordf{display:grid;gap:10px;margin-top:10px}.ordf label{display:grid;gap:4px;font-size:12px;color:var(--ink2)}.ordf input,.ordf textarea{min-height:42px;font:inherit;font-size:16px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);padding:8px 10px;width:100%;box-sizing:border-box}.ordf textarea{min-height:62px}.ordrow{display:grid;grid-template-columns:1fr 1fr;gap:8px}.ordside{display:grid;grid-template-columns:1fr 1fr;gap:8px}.ordside button,.ordgo{min-height:46px;border-radius:12px;border:1px solid var(--line);background:var(--chip);color:var(--ink);font:inherit;font-weight:800}.ordside button.on.b{background:rgba(42,120,214,.22);border-color:#2a78d6}.ordside button.on.s{background:rgba(224,114,15,.2);border-color:#e0720f}.ordside button[data-ordtype].on{background:rgba(42,120,214,.22);border-color:#2a78d6}.ordgo:disabled{opacity:.5}.ordq{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;text-align:center}.ordq div{border:1px solid var(--line);border-radius:10px;padding:6px}.ordq small{display:block;color:var(--ink2);font-size:11px}';document.head.appendChild(s)})();
 function ordOpen(key){
-  LED.open=null;ORD={key:key,d:null,busy:false,err:'',sending:false,at:0,side:'BUY'};
-  drawer('<div id="ordroot"><div id="ordhead" class="sub" style="margin-top:8px">Loading prices…</div><div class="ordf"><div class="ordside"><button type="button" class="b on" data-ordside="BUY">BUY</button><button type="button" class="s" data-ordside="SELL">SELL</button></div>'+
-    '<div id="ordquote"></div><label><span id="ordqtylbl">Quantity</span><input id="ordlots" type="number" inputmode="numeric" min="1" step="1" value="1"></label>'+
+  LED.open=null;ORD={key:key,d:null,busy:false,err:'',sending:false,at:0,side:'BUY',type:'MARKET'};
+  drawer('<div id="ordroot"><div id="ordhead" class="sub" style="margin-top:8px">Loading prices…</div><div class="ordf"><div class="ordside"><button type="button" class="b on" data-ordside="BUY">BUY</button><button type="button" class="s" data-ordside="SELL">SELL</button></div><div class="ordside"><button type="button" class="on" data-ordtype="MARKET">Market</button><button type="button" data-ordtype="LIMIT">Limit</button></div>'+
+    '<div id="ordquote"></div><label><span id="ordqtylbl">Quantity</span><input id="ordlots" type="number" inputmode="numeric" min="1" step="1" value="1"></label><label id="ordlimitbox" style="display:none">Limit price (good for today)<input id="ordlimit" type="number" inputmode="decimal" step="any" min="0"></label>'+
     '<div class="ordrow"><label>Stop-loss price (optional)<input id="ordstop" type="number" inputmode="decimal" step="any"></label><label>Target price (optional)<input id="ordtgt" type="number" inputmode="decimal" step="any"></label></div>'+
     '<label>Idea tag (optional, to compare results)<input id="ordtag" maxlength="40" placeholder="e.g. breakout"></label><label>Your reason (optional)<textarea id="ordwhy" maxlength="400"></textarea></label>'+
     '<div id="ordest" class="sub"></div><div id="ordmsg" class="neg2" role="alert"></div><button type="button" class="ordgo" id="ordgo" disabled>Place paper order</button>'+
-    '<button type="button" class="bpback" id="ordchart">Open its chart ›</button><div class="hint">Paper money only. Fills at the live ask (buy) or bid (sell); charges and margin are estimates.</div></div></div>');
+    '<button type="button" class="bpback" id="ordchart">Open its chart ›</button><div class="hint">Paper money only. A market order fills at the live ask (buy) or bid (sell). A limit order that cannot fill at once waits until the day\'s close. Charges and margin are estimates.</div></div></div>');
   ordLoad(true);
 }
 function ordLots(){var e=$('#ordlots');return Math.max(1,Math.floor(+(e&&e.value)||1))}
+function ordLimit(){var e=$('#ordlimit'),v=ORD.type==='LIMIT'&&e?+e.value:0;return v>0?v:null}
 function ordLoad(force){
   if(!ORD.key||!$('#ordroot')||!sheetOpen()||ORD.busy||(!force&&Date.now()-ORD.at<2000))return;ORD.busy=true;var key=ORD.key;
-  fetch('/api/manual/quote?key='+encodeURIComponent(key)+'&lots='+ordLots(),{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){ORD.busy=false;ORD.at=Date.now();if(ORD.key!==key)return;ORD.d=j.error?null:j;ORD.err=j.error||'';ordPaint()})
+  fetch('/api/manual/quote?key='+encodeURIComponent(key)+'&lots='+ordLots()+(ordLimit()?'&limit='+ordLimit():''),{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){ORD.busy=false;ORD.at=Date.now();if(ORD.key!==key)return;ORD.d=j.error?null:j;ORD.err=j.error||'';ordPaint()})
     .catch(function(){ORD.busy=false;ORD.at=Date.now();ORD.err='No reply from the server.';ORD.d=null;ordPaint()});
 }
 function ordRs(x){return x==null||!isFinite(x)?'–':'₹'+x.toLocaleString('en-IN',{maximumFractionDigits:x<100?2:0})}
@@ -928,15 +929,19 @@ function ordPx(x){return x==null||!(x>0)?'–':x.toLocaleString('en-IN',{minimum
 function ordPaint(){
   if(!$('#ordroot'))return;var d=ORD.d,go=$('#ordgo');
   [].forEach.call(document.querySelectorAll('[data-ordside]'),function(b){b.classList.toggle('on',b.getAttribute('data-ordside')===ORD.side)});
+  [].forEach.call(document.querySelectorAll('[data-ordtype]'),function(b){b.classList.toggle('on',b.getAttribute('data-ordtype')===ORD.type)});
+  var lim=ORD.type==='LIMIT';$('#ordlimitbox').style.display=lim?'':'none';
   if(!d){$('#ordhead').textContent=ORD.err||'Loading prices…';$('#ordquote').innerHTML='';$('#ordest').textContent='';go.disabled=true;go.textContent='Place paper order';return}
   var c=d.contract,q=d.quote||{},cash=c.kind==='EQ',est=ORD.side==='BUY'?d.buy:d.sell,lots=d.lots;
   var sellBtn=document.querySelector('[data-ordside="SELL"]');sellBtn.disabled=cash;sellBtn.title=cash?'Cash shares can only be bought':'';if(cash&&ORD.side==='SELL'){ORD.side='BUY';return ordPaint()}
   $('#ordhead').innerHTML='<b style="color:var(--ink);font-size:17px">'+esc(c.sym)+'</b><br>'+(d.marketOpen?'Market open':'Market closed: orders fill only while it is open')+(c.expiry?' · expires '+esc(c.expiry):'')+(c.units>1?' · 1 lot = '+num(c.units,0)+(c.seg==='MCX_FO'||c.seg==='NCD_FO'?' price units':' shares'):'')+(d.underPrice?' · underlying '+ordPx(d.underPrice):'');
   $('#ordqtylbl').textContent=cash&&c.units===1?'Quantity (shares)':'Quantity (lots)';
   $('#ordquote').innerHTML='<div class="ordq"><div><small>Bid (you sell at)</small><b>'+ordPx(q.bid)+'</b></div><div><small>Last</small><b>'+ordPx(q.ltp)+'</b></div><div><small>Ask (you buy at)</small><b>'+ordPx(q.ask)+'</b></div></div>';
-  var ok=d.marketOpen&&est&&est.price!=null,short=ok&&est.margin+est.fee>est.free;
-  $('#ordest').innerHTML=est&&est.price!=null?'Estimated: trade value '+ordRs(est.value)+' · set aside '+ordRs(est.margin)+' · charges '+ordRs(est.fee)+'<br>Free in your account '+ordRs(est.free)+(short?' <b class="neg2">· not enough for this order</b>':''):d.marketOpen?'No live price on this side right now.':'';
-  go.disabled=!ok||short||ORD.sending;go.textContent=ORD.sending?'Sending…':ok?ORD.side+' '+lots+(cash&&c.units===1?' share':' lot')+(lots===1?'':'s')+' at about '+ordPx(est.price):'Place paper order';
+  /* an estimate made for another limit price must not be sent: wait for the matching one */
+  var lp=ordLimit(),stale=lim&&(!lp||d.limit!==lp),ok=d.marketOpen&&!stale&&est&&est.price!=null,short=ok&&est.margin+est.fee>est.free;
+  $('#ordest').innerHTML=est&&est.price!=null?'Estimated: trade value '+ordRs(est.value)+' · set aside '+ordRs(est.margin)+' · charges '+ordRs(est.fee)+'<br>Free in your account '+ordRs(est.free)+(short?' <b class="neg2">· not enough for this order</b>':'')+(lim&&!stale?'<br>'+(est.resting?'Will wait until the price reaches '+ordPx(lp)+', or expire at the close.':'Your limit is already reachable: it fills at once at about '+ordPx(est.price)+'.'):''):d.marketOpen&&!lim?'No live price on this side right now.':'';
+  go.disabled=!ok||short||ORD.sending;var what=ORD.side+' '+lots+(cash&&c.units===1?' share':' lot')+(lots===1?'':'s');
+  go.textContent=ORD.sending?'Sending…':ok?(lim&&est.resting?'Place limit: '+what+' at '+ordPx(lp):what+' at about '+ordPx(est.price)):lim&&!lp?'Enter a limit price':'Place paper order';
 }
 function ordPost(path,body,done,fail){
   var tk=labToken();if(!tk){fail('');return}
@@ -946,20 +951,31 @@ function ordPost(path,body,done,fail){
 function ordRefreshAll(){LED.busy=false;ledLoad(true);PRO.fundsAt=0;if(ui.tab==='acct'&&LAB.acct)acctLoad(LAB.acct,true)}
 function ordSend(){
   if(ORD.sending||!ORD.d)return;ORD.sending=true;$('#ordmsg').textContent='';ordPaint();
-  var body={key:ORD.d.contract.key,side:ORD.side,lots:ordLots(),stop:$('#ordstop').value,target:$('#ordtgt').value,tag:$('#ordtag').value,why:$('#ordwhy').value};
-  ordPost('/api/manual/order',body,function(j){ORD.sending=false;ORD.key=null;closeDrawer();say((j.trade.side==='BUY'?'Bought ':'Sold ')+j.trade.symbol+' at '+ordPx(j.trade.entry));ordRefreshAll()},
+  var body={key:ORD.d.contract.key,side:ORD.side,lots:ordLots(),type:ORD.type,limit:ORD.type==='LIMIT'?$('#ordlimit').value:null,stop:$('#ordstop').value,target:$('#ordtgt').value,tag:$('#ordtag').value,why:$('#ordwhy').value};
+  ordPost('/api/manual/order',body,function(j){ORD.sending=false;ORD.key=null;closeDrawer();say(j.order?'Limit order waiting: '+j.order.side+' '+j.order.symbol+' at '+ordPx(j.order.limit):(j.trade.side==='BUY'?'Bought ':'Sold ')+j.trade.symbol+' at '+ordPx(j.trade.entry));ordRefreshAll()},
     function(m){ORD.sending=false;if($('#ordmsg'))$('#ordmsg').textContent=m;ordPaint()});
+}
+/* limit orders that have not filled yet */
+function ordersCard(list){
+  if(!list||!list.length)return '';
+  return '<div class="card"><h2>Waiting limit orders · '+list.length+'</h2>'+list.map(function(o){return '<div class="pos"><div class="row"><b>'+esc(o.side)+' '+esc(o.symbol)+'</b><span class="num">limit '+ordPx(o.limit)+'</span></div><div class="sub num">'+o.qty+(o.lotSize?' lot'+(o.qty===1?'':'s')+' × '+o.lotSize:'')+(o.stop!=null?' · stop '+ordPx(o.stop):'')+(o.target!=null?' · target '+ordPx(o.target):'')+' · held '+ordRs(o.held)+' · placed '+istMs(o.ts)+'</div><div class="fbtns"><button type="button" data-ocancel="'+o.id+'">Cancel order</button></div></div>'}).join('')+'<div class="hint">Day orders: unfilled ones are removed at the close.</div></div>';
+}
+function ordCancel(id){
+  if(!window.confirm('Cancel this waiting order?'))return;
+  ordPost('/api/manual/cancel',{id:id},function(){say('Order cancelled');ordRefreshAll()},function(m){if(m)say(m,'bad');ordRefreshAll()});
 }
 function ordEdit(key){
   var t=ledFind(key);if(!t)return;LED.open=null;ORD={key:null};var id=+String(key).split(':')[2];
   drawer('<div id="ordedit" data-id="'+id+'"><div class="sub" style="margin-top:8px"><b style="color:var(--ink);font-size:17px">'+esc(t.name)+'</b><br>'+(t.side==='SHORT'?'Sold':'Bought')+' at '+ordPx(t.entry)+' · now '+ordPx(t.price)+'</div><div class="ordf"><div class="ordrow"><label>Stop-loss price (empty = none)<input id="edstop" type="number" inputmode="decimal" step="any" value="'+(t.stop!=null?t.stop:'')+'"></label><label>Target price (empty = none)<input id="edtgt" type="number" inputmode="decimal" step="any" value="'+(t.target!=null?t.target:'')+'"></label></div><label>Your reason<textarea id="edwhy" maxlength="400">'+esc(t.why||'')+'</textarea></label><div id="edmsg" class="neg2" role="alert"></div><button type="button" class="ordgo" id="edsave">Save</button></div></div>');
 }
 setInterval(function(){ordLoad(false)},700);
-document.addEventListener('input',function(e){if(e.target&&e.target.id==='ordlots'){ORD.at=0;ordLoad(true)}});
+document.addEventListener('input',function(e){if(e.target&&(e.target.id==='ordlots'||e.target.id==='ordlimit')){ORD.at=0;ordPaint();ordLoad(true)}});
 document.addEventListener('click',function(e){var t=e.target,x;if(!t.closest)return;
   if((x=t.closest('[data-order]'))){e.preventDefault();e.stopPropagation();ordOpen(x.getAttribute('data-order'));return}
   if((x=t.closest('[data-tedit]'))){e.preventDefault();e.stopPropagation();ordEdit(x.getAttribute('data-tedit'));return}
   if((x=t.closest('[data-ordside]'))){ORD.side=x.getAttribute('data-ordside');ordPaint();return}
+  if((x=t.closest('[data-ordtype]'))){ORD.type=x.getAttribute('data-ordtype');var li=$('#ordlimit');if(ORD.type==='LIMIT'&&li&&!li.value&&ORD.d&&ORD.d.quote&&ORD.d.quote.ltp>0)li.value=ORD.d.quote.ltp;ordPaint();ordLoad(true);return}
+  if((x=t.closest('[data-ocancel]'))){e.preventDefault();e.stopPropagation();ordCancel(+x.getAttribute('data-ocancel'));return}
   if(t.closest('#ordgo')){ordSend();return}
   if(t.closest('#ordchart')){var k=ORD.key;ORD.key=null;closeDrawer();LAB.ch.sym=k;LAB.ch.data=null;goTab('charts');try{chLoad(true)}catch(er){}return}
   if(t.closest('#chtrade')){ordOpen(LAB.ch.sym);return}
