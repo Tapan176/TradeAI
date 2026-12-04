@@ -384,9 +384,26 @@ async function chart(sym, tf) {
 /* the nearest MCX futures (live through Upstox) join the watchlist and the chart strip */
 const mcxSyms = () => (UPX.configured() ? UPX.mcxFront().map(i => i.key) : []);
 const watchSyms = () => SYMS.concat(EXTRA.filter(x => SYMS.indexOf(x) < 0), mcxSyms());
+/* The price strip on the Charts screen. It answers at once with the last prices it has and refreshes behind. Instruments Upstox
+ * knows come from ONE batched quote call; it used to download daily and 15m candles for each, which took many seconds and held
+ * up the chart and option chain opened at the same moment. */
+const strip = { rows: new Map(), at: 0, busy: null };
+const stripKey = s => { if (!UPX.configured()) return null; if (D.inst(s).src === 'upstox') return s; return /^\^|\.NS$/.test(s) ? UPX.keyFor(s) : null; };
+async function refreshStrip(list) {
+  const keep = q => strip.rows.set(q.sym, { q, at: Date.now() }), slow = s => D.quote(s, SYMS.indexOf(s) < 0).then(keep).catch(() => {});
+  const keyed = list.map(s => [s, stripKey(s)]).filter(x => x[1]), have = new Set(keyed.map(x => x[0]));
+  const batch = !keyed.length ? null : UPX.fullQuotes(keyed.map(x => x[1]), 1).catch(() => ({})).then(q => Promise.all(keyed.map(([s, k]) => {
+    const x = q[k]; if (!x || !(x.ltp > 0)) return slow(s);
+    const m = D.inst(s), prev = x.prevClose > 0 ? x.prevClose : null;
+    return keep({ sym: s, name: m.name, cur: m.cur, price: x.ltp, prev, chg: prev ? x.ltp / prev - 1 : null, t: Math.floor((x.ltt || Date.now()) / 1000), open: D.sessionOpen(m) });
+  })));
+  await Promise.all([batch].concat(list.filter(s => !have.has(s)).map(slow)));
+}
 async function prices() {
-  const list = watchSyms(); const out = await Promise.all(list.map(s => D.quote(s, SYMS.indexOf(s) < 0).catch(() => null)));
-  return out.map((q, i) => q || { sym: list[i], name: D.inst(list[i]).name, err: true });
+  const list = watchSyms();
+  if (!strip.busy && Date.now() - strip.at > 10000) strip.busy = refreshStrip(list).catch(e => console.error('price strip', e.message)).finally(() => { strip.at = Date.now(); strip.busy = null; });
+  if (strip.busy && list.some(s => !strip.rows.has(s))) await Promise.race([strip.busy, D.sleep(1200)]);   // first look: wait briefly, the rest follows
+  return list.map(s => { const r = strip.rows.get(s); return r && Date.now() - r.at < 10 * 60e3 ? r.q : { sym: s, name: D.inst(s).name, err: true }; });
 }
 const chartSymbols = () => watchSyms().map(s => ({ sym: s, name: D.inst(s).name, lab: SYMS.indexOf(s) >= 0 }));
 const watched = new Map();   // chart symbols with an Upstox key that someone looked at recently

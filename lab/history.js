@@ -45,7 +45,7 @@ async function pass(keys, opts) {
       if (i % 25 === 0) { S.dbMB = Math.round((await DB.dbBytes()) / 1e6); if (S.dbMB >= MAX_MB) { S.full = true; console.log('history: stopped at', S.dbMB, 'MB (HISTORY_MAX_MB ' + MAX_MB + ')'); break; } }
       const j = todo[i]; S.current = j.key + ' ' + j.tf + ' ' + j.period;
       try {
-        const cs = await UPX.candlesRange(j.key, j.tf === '1m' ? 'minutes' : 'days', 1, j.from, j.to);
+        const cs = await UPX.candlesRange(j.key, j.tf === '1m' ? 'minutes' : 'days', 1, j.from, j.to, 0);
         await DB.saveCandles(j.key, j.tf, j.period, cs, !j.open); have.set(idOf(j.key, j.tf, j.period), { complete: !j.open, updated_at: new Date().toISOString() }); S.stored = have.size; S.done++; S.bars += cs.length; streak = 0;
       } catch (e) { S.failed++; S.lastErr = e.message; if (++streak >= 5) { console.error('history: pausing after repeated errors:', e.message); break; } await sleep(GAP * 5); }
       await sleep(GAP);

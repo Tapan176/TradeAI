@@ -73,7 +73,7 @@ async function connect() {
   if (!UPX.configured() || !want.size) { retry(30000); return; }
   connecting = true;
   try {
-    const j = await UPX._get('/v3/feed/market-data-feed/authorize');
+    const j = await UPX._get('/v3/feed/market-data-feed/authorize', 15000, 2);
     const url = j && j.data && (j.data.authorized_redirect_uri || j.data.authorizedRedirectUri); if (!url) throw new Error('no feed address in the authorize reply');
     if (!S.started) return;
     const sock = new WebSocket(url); sock.binaryType = 'arraybuffer'; ws = sock;

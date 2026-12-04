@@ -5,33 +5,46 @@
  * Everything fails soft: if UPSTOX_TOKEN is missing/expired the callers fall back to Yahoo / modeled prices and the dashboard says so. */
 const zlib = require('zlib');
 const E = process.env, TOKEN = (E.UPSTOX_TOKEN || '').trim(), API = E.UPSTOX_API || 'https://api.upstox.com';
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-const S = { calls: 0, errs: 0, lastErr: null, lastOkAt: 0, last401: 0, instAt: 0, instErr: null, instCount: 0, gap: +E.UPSTOX_GAP_MS || 250, last: 0 };
-let chainQ = Promise.resolve();
+const S = { calls: 0, errs: 0, lastErr: null, lastOkAt: 0, last401: 0, instAt: 0, instErr: null, instCount: 0, gap: +E.UPSTOX_GAP_MS || 250, last: 0, holdBulk: 0 };
 const configured = () => !!TOKEN && Date.now() - S.last401 > 6 * 3600e3;
 const enc = encodeURIComponent;
 
-/* serialised, paced GET (Upstox allows ~50 req/s but 500/min and 2000/30 min; we stay far below) */
-function get(path, ms) {
-  const run = async () => {
-    const w = S.last + S.gap - Date.now(); if (w > 0) await sleep(w); S.last = Date.now(); S.calls++;
+/* Paced, prioritised queue for every Upstox call (limits: 50/s, 500/min, 2000/30 min; we stay far below).
+ * It used to run one request at a time, first come first served, so a chart or option chain someone had just opened waited behind
+ * every background download. Now: 2 = a person is waiting, 1 = bots and accounts, 0 = bulk (history, backtest, price strip).
+ * Higher goes first, a few run at once, bulk gets at most two of those slots and rests for a minute after a 429. */
+const FAST_GAP = 60, SLOTS = 5, BULK_SLOTS = 2;
+const Q = []; let flight = 0, bulk = 0, wake = null, seq = 0;
+function schedule(pri, run) { return new Promise((res, rej) => { Q.push({ pri, run, res, rej, n: ++seq }); pump(); }); }
+function pump() {
+  clearTimeout(wake); wake = null;
+  while (Q.length && flight < SLOTS) {
+    Q.sort((a, b) => b.pri - a.pri || a.n - b.n);
+    const j = Q[0], low = j.pri === 0;
+    if (low && bulk >= BULK_SLOTS) return;   // the next finished request pumps again
+    const w = Math.max(S.last + (j.pri === 2 ? Math.min(S.gap, FAST_GAP) : low ? S.gap * 2 : S.gap), low ? S.holdBulk : 0) - Date.now();
+    if (w > 0) { wake = setTimeout(pump, w); return; }
+    Q.shift(); S.last = Date.now(); S.calls++; flight++; if (low) bulk++;
+    j.run().then(j.res, j.rej).finally(() => { flight--; if (low) bulk--; pump(); });
+  }
+}
+function get(path, ms, pri) {
+  return schedule(pri == null ? 1 : pri, async () => {
     const c = new AbortController(), t = setTimeout(() => c.abort(), ms || 15000);
     try {
       const r = await fetch(API + path, { headers: { Accept: 'application/json', Authorization: 'Bearer ' + TOKEN }, signal: c.signal });
       if (r.status === 401) { S.last401 = Date.now(); throw new Error('Upstox 401: token invalid/expired — regenerate the Analytics Token and update UPSTOX_TOKEN'); }
-      if (r.status === 429) throw new Error('Upstox 429 rate limited');
+      if (r.status === 429) { S.holdBulk = Date.now() + 60000; throw new Error('Upstox 429 rate limited'); }
       const j = await r.json().catch(() => null);
       if (!r.ok || !j || j.status === 'error') throw new Error('Upstox HTTP ' + r.status + ' ' + (j && j.errors && j.errors[0] ? j.errors[0].message || j.errors[0].errorCode : ''));
       S.lastOkAt = Date.now(); return j;
     } catch (e) { S.errs++; S.lastErr = e.message; throw e; } finally { clearTimeout(t); }
-  };
-  const p = chainQ.then(run, run); chainQ = p.catch(() => {}); return p;
+  });
 }
 
 /* one read-only diagnostic GET through the same paced queue. Never throws and never returns headers: { status, ok, ms, j, error } */
 function probe(path, ms) {
-  const run = async () => {
-    const w = S.last + S.gap - Date.now(); if (w > 0) await sleep(w); S.last = Date.now(); S.calls++;
+  return schedule(1, async () => {
     const t0 = Date.now(), c = new AbortController(), t = setTimeout(() => c.abort(), ms || 15000);
     const clean = s => (TOKEN ? String(s || '').split(TOKEN).join('***') : String(s || '')).replace(/Bearer\s+\S+/gi, 'Bearer ***').slice(0, 200);
     try {
@@ -42,8 +55,7 @@ function probe(path, ms) {
       return { status: r.status, ok, ms: Date.now() - t0, j: ok ? j : null, error: ok ? null : clean('HTTP ' + r.status + (e0 ? ' ' + (e0.message || e0.errorCode || '') : '')) };
     } catch (e) { S.errs++; return { status: null, ok: false, ms: Date.now() - t0, j: null, error: clean(e.name === 'AbortError' ? 'timed out' : e.message) }; }
     finally { clearTimeout(t); }
-  };
-  const p = chainQ.then(run, run); chainQ = p.catch(() => {}); return p;
+  });
 }
 
 /* ---------- instrument master (public file, no auth): maps names/symbols -> instrument_key ---------- */
@@ -185,15 +197,14 @@ const isoDay = ms => new Date(ms + 19800e3).toISOString().slice(0, 10);
 function parseCandles(j) {   // Upstox: [ts(ISO+05:30), o, h, l, c, vol, oi] newest first
   const c = (j.data && j.data.candles) || []; return c.map(r => ({ t: Math.floor(new Date(r[0]).getTime() / 1000), o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +(r[5] || 0) })).filter(b => b.t > 0 && b.c > 0).sort((a, b) => a.t - b.t);
 }
-async function candlesRange(key, unit, interval, fromMs, toMs) {   // inclusive IST dates; 15-min requests are chunked to <= 28 days
-  const out = [], step = unit === 'minutes' ? 28 : unit === 'hours' ? 85 : 3000; let end = toMs;
-  while (end >= fromMs) {
-    const start = Math.max(fromMs, end - step * 86400e3), j = await get('/v3/historical-candle/' + enc(key) + '/' + unit + '/' + interval + '/' + isoDay(end) + '/' + isoDay(start), 30000);
-    out.push.apply(out, parseCandles(j)); end = start - 86400e3;
-  }
-  const seen = new Set(); return out.sort((a, b) => a.t - b.t).filter(b => !seen.has(b.t) && seen.add(b.t));
+async function candlesRange(key, unit, interval, fromMs, toMs, pri) {   // inclusive IST dates; 15-min requests are chunked to <= 28 days
+  const step = unit === 'minutes' ? 28 : unit === 'hours' ? 85 : 3000, spans = []; let end = toMs;
+  while (end >= fromMs) { const start = Math.max(fromMs, end - step * 86400e3); spans.push([start, end]); end = start - 86400e3; }
+  const one = async ([a, b]) => parseCandles(await get('/v3/historical-candle/' + enc(key) + '/' + unit + '/' + interval + '/' + isoDay(b) + '/' + isoDay(a), 30000, pri));
+  let parts = []; if (pri === 2) parts = await Promise.all(spans.map(one)); else for (const s of spans) parts.push(await one(s));
+  const seen = new Set(); return [].concat(...parts).sort((a, b) => a.t - b.t).filter(b => !seen.has(b.t) && seen.add(b.t));
 }
-async function intradayToday(key, unit, interval) { return parseCandles(await get('/v3/historical-candle/intraday/' + enc(key) + '/' + unit + '/' + interval)); }
+async function intradayToday(key, unit, interval, pri) { return parseCandles(await get('/v3/historical-candle/intraday/' + enc(key) + '/' + unit + '/' + interval, 15000, pri)); }
 /* recent candles for the live lab: history for N previous days + today's intraday, merged */
 async function recent(key, tf) {
   const M = { '5m': ['minutes', 5, 6], '15m': ['minutes', 15, 12], '1h': ['hours', 1, 45], '1d': ['days', 1, 400] }[tf]; if (!M) throw new Error('tf ' + tf);
@@ -203,8 +214,8 @@ async function recent(key, tf) {
 }
 
 /* ---------- option chain (real premiums + greeks) ---------- */
-async function expiries(underKey) {
-  const j = await get('/v2/option/contract?instrument_key=' + enc(underKey)), set = new Set();
+async function expiries(underKey, pri) {
+  const j = await get('/v2/option/contract?instrument_key=' + enc(underKey), 15000, pri), set = new Set();
   (j.data || []).forEach(c => { if (c.expiry) set.add(String(c.expiry).slice(0, 10)); }); return Array.from(set).sort();
 }
 const expCache = {};
@@ -238,12 +249,12 @@ function chainUnderlyings() {
   return { indices: Object.keys(CHAIN_UNDS).concat(all.filter(s => FO_UNDS[s].index && !CHAIN_UNDS[s])), stocks: all.filter(s => !FO_UNDS[s].index) };
 }
 const viewCache = new Map();
-async function cachedFor(k, ms, fn) { const c = viewCache.get(k); if (c && Date.now() - c.at < ms) return c.p; const p = fn(); viewCache.set(k, { at: Date.now(), p }); p.catch(() => viewCache.delete(k)); if (viewCache.size > 60) viewCache.delete(viewCache.keys().next().value); return p; }
+async function cachedFor(k, ms, fn) { const c = viewCache.get(k); if (c && Date.now() - c.at < ms) { viewCache.delete(k); viewCache.set(k, c); return c.p; } const p = fn(); viewCache.delete(k); viewCache.set(k, { at: Date.now(), p }); p.catch(() => viewCache.delete(k)); if (viewCache.size > 150) viewCache.delete(viewCache.keys().next().value); return p; }
 /* ---------- MCX option chain: Upstox has no chain endpoint for MCX, so it is built from the contract list and live quotes ---------- */
-async function fullQuotes(keys) {   // v2 full market quote -> { key: {ltp, prevClose, bid, ask, volume, oi} }
+async function fullQuotes(keys, pri) {   // v2 full market quote -> { key: {ltp, prevClose, bid, ask, volume, oi} }
   const out = {};
   for (let i = 0; i < keys.length; i += 200) {
-    const j = await get('/v2/market-quote/quotes?instrument_key=' + keys.slice(i, i + 200).map(enc).join(','), 20000);
+    const j = await get('/v2/market-quote/quotes?instrument_key=' + keys.slice(i, i + 200).map(enc).join(','), 20000, pri == null ? 2 : pri);
     Object.keys(j.data || {}).forEach(n => { const v = j.data[n], key = v.instrument_token || n.replace(':', '|'), d = v.depth || {}, ltp = +v.last_price || 0;
       out[key] = { ltp, prevClose: v.net_change != null && ltp ? ltp - v.net_change : 0, bid: +(d.buy && d.buy[0] && d.buy[0].price) || 0, ask: +(d.sell && d.sell[0] && d.sell[0].price) || 0, volume: +v.volume || 0, oi: +v.oi || 0, ltt: +v.last_trade_time || 0 }; });
   }
@@ -252,7 +263,7 @@ async function fullQuotes(keys) {   // v2 full market quote -> { key: {ltp, prev
 async function optionGreeks(keys) {   // v3 option greeks, at most 50 keys per request
   const out = {};
   for (let i = 0; i < keys.length; i += 50) {
-    const j = await get('/v3/market-quote/option-greek?instrument_key=' + keys.slice(i, i + 50).map(enc).join(','), 20000);
+    const j = await get('/v3/market-quote/option-greek?instrument_key=' + keys.slice(i, i + 50).map(enc).join(','), 20000, 2);
     Object.keys(j.data || {}).forEach(n => { const v = j.data[n], key = v.instrument_token || n.replace(':', '|'), iv = +v.iv || 0;
       out[key] = { iv: iv > 0 && iv < 3 ? iv * 100 : iv, delta: +v.delta || 0, theta: +v.theta || 0, gamma: +v.gamma || 0, vega: +v.vega || 0, cp: +v.cp || 0 }; });   // shown in percent, like the NSE chain
   }
@@ -286,12 +297,12 @@ function chainBudget(cost) { if (Date.now() - CHAIN_BUDGET.at > 60000) { CHAIN_B
 async function chainView(und, expiry) {
   const U = String(und || '').toUpperCase(); if (MCXOPT[U]) return mcxChain(U, expiry);
   const key = underKey(und); if (!key) throw new Error('no option chain for ' + und);
-  const today = isoDay(Date.now()), list = await cachedFor('exp|' + key, 3600e3, async () => (await expiries(key)).filter(d => d >= today));
+  const today = isoDay(Date.now()), list = await cachedFor('exp|' + key, 3600e3, async () => (await expiries(key, 2)).filter(d => d >= today));
   if (!list.length) throw new Error('no upcoming expiries for ' + und);
   const exp = list.includes(expiry) ? expiry : list[0];
   return cachedFor('chain|' + key + '|' + exp, 2500, async () => {
     chainBudget(1);
-    const j = await get('/v2/option/chain?instrument_key=' + enc(key) + '&expiry_date=' + exp, 20000);
+    const j = await get('/v2/option/chain?instrument_key=' + enc(key) + '&expiry_date=' + exp, 20000, 2);
     let spot = 0; const rows = [];
     const side = o => { if (!o || !o.market_data) return null; const m = o.market_data, g = o.option_greeks || {}; return { key: o.instrument_key || null, ltp: +m.ltp || 0, prevClose: +m.close_price || 0, bid: +m.bid_price || 0, ask: +m.ask_price || 0, volume: +m.volume || 0, oi: +m.oi || 0, prevOi: +m.prev_oi || 0, iv: +g.iv || 0, delta: +g.delta || 0, theta: +g.theta || 0, gamma: +g.gamma || 0, vega: +g.vega || 0 }; };
     (j.data || []).forEach(e => { if (+e.underlying_spot_price > 0) spot = +e.underlying_spot_price; const k = +e.strike_price; if (k) rows.push({ k, ce: side(e.call_options), pe: side(e.put_options) }); });
@@ -311,7 +322,7 @@ async function chartOlder(key, tf, before) {
   const floor = Date.parse(M[3] + 'T00:00:00+05:30'); let to = before * 1000;
   for (let page = 0; page < 3 && to > floor; page++) {   // a quiet contract or a long holiday can leave a page empty
     const from = Math.max(floor, to - M[2] * 86400e3), end = to;
-    const cs = (await cachedFor('older|' + key + '|' + tf + '|' + isoDay(end), 600e3, async () => { chartBudget(); return candlesRange(key, M[0], M[1], from, end); })).filter(b => b.t < before);
+    const cs = (await cachedFor('older|' + key + '|' + tf + '|' + isoDay(end), 600e3, async () => { chartBudget(); return candlesRange(key, M[0], M[1], from, end, 2); })).filter(b => b.t < before);
     if (cs.length) return { candles: cs, done: from <= floor };
     to = from - 86400e3;
   }
@@ -320,8 +331,10 @@ async function chartOlder(key, tf, before) {
 /* candles for the chart screen: longer history than the bots need */
 async function chartCandles(key, tf) {
   const M = { '1m': ['minutes', 1, 6], '5m': ['minutes', 5, 25], '15m': ['minutes', 15, 55], '1h': ['hours', 1, 170], '1d': ['days', 1, 1825] }[tf]; if (!M) throw new Error('tf ' + tf);
-  const now = Date.now(), hist = await cachedFor('hist|' + key + '|' + tf, tf === '1d' ? 3600e3 : 600e3, async () => { chartBudget(); return candlesRange(key, M[0], M[1], now - M[2] * 86400e3, now - 86400e3); });
-  const today = await cachedFor('today|' + key + '|' + tf, 20000, async () => { chartBudget(); return intradayToday(key, tf === '1d' ? 'days' : M[0], M[1]).catch(() => []); });
+  const now = Date.now();
+  const [hist, today] = await Promise.all([   // finished days change only with the date, so they are kept for an hour; today is refreshed
+    cachedFor('hist|' + key + '|' + tf + '|' + isoDay(now), 3600e3, async () => { chartBudget(); return candlesRange(key, M[0], M[1], now - M[2] * 86400e3, now - 86400e3, 2); }),
+    cachedFor('today|' + key + '|' + tf, 20000, async () => { chartBudget(); return intradayToday(key, tf === '1d' ? 'days' : M[0], M[1], 2).catch(() => []); })]);
   const seen = new Set(); return hist.concat(today).sort((a, b) => a.t - b.t).filter(b => !seen.has(b.t) && seen.add(b.t));
 }
 

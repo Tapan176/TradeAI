@@ -97,13 +97,20 @@ function labEquity(d){
   chart.timeScale().fitContent();
 }
 /* ---------- Charts tab ---------- */
+/* charts seen in the last few minutes are shown at once while the fresh copy loads */
+var CHC={},CHCK=[];
+function chKeep(k,d){if(!CHC[k])CHCK.push(k);CHC[k]={d:d,at:Date.now()};while(CHCK.length>12)delete CHC[CHCK.shift()]}
+function chShowCached(){var C=LAB.ch,h=CHC[C.sym+'|'+C.tf];C.data=h&&Date.now()-h.at<300000?h.d:null;C.err=null;C.cached=!!C.data}
 function chLoad(force){
-  var C=LAB.ch;if(C.busy)return;C.busy=true;var want=C.sym+'|'+C.tf;
-  fetch('/api/candles?sym='+encodeURIComponent(C.sym)+'&tf='+C.tf,{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){C.busy=false;if(want!==C.sym+'|'+C.tf){chLoad(true);return}if(j.error){C.err=j.error;C.data=null}else{if(C.older&&C.older.view===want&&C.data&&C.data.candles&&j.candles.length){var f0=j.candles[0].t;j.candles=C.data.candles.filter(function(c){return c.t<f0}).concat(j.candles)}C.err=null;C.data=j;C.at=Date.now();C.skew=j.now?j.now-Date.now():0;if(typeof chApplyLive==='function')chApplyLive()}if(ui.tab==='charts'){chPaint(force);try{chStrip(true)}catch(e){}}}).catch(function(e){C.busy=false;C.err=String(e);if(ui.tab==='charts')chPaint(false)});
+  var C=LAB.ch,want=C.sym+'|'+C.tf;if(C.busy===want)return;   /* a request for another symbol is dropped, not waited for */
+  if(C.abort)try{C.abort.abort()}catch(e){}
+  var seq=C.seq=(C.seq||0)+1,ac=C.abort=window.AbortController?new AbortController():null;C.busy=want;
+  fetch('/api/candles?sym='+encodeURIComponent(C.sym)+'&tf='+C.tf,{cache:'no-store',signal:ac?ac.signal:undefined}).then(function(r){return r.json()}).then(function(j){if(seq!==C.seq)return;C.busy=false;C.cached=false;if(want!==C.sym+'|'+C.tf){chLoad(true);return}if(j.error){C.err=j.error;C.data=null}else{if(C.older&&C.older.view===want&&C.data&&C.data.candles&&j.candles.length){var f0=j.candles[0].t;j.candles=C.data.candles.filter(function(c){return c.t<f0}).concat(j.candles)}C.err=null;C.data=j;chKeep(want,j);C.at=Date.now();C.skew=j.now?j.now-Date.now():0;if(typeof chApplyLive==='function')chApplyLive()}if(ui.tab==='charts'){chPaint(force);try{chStrip(true)}catch(e){}}}).catch(function(e){if(seq!==C.seq)return;C.busy=false;C.cached=false;C.err=String(e);if(ui.tab==='charts')chPaint(false)});
 }
 function chPx(){
   if(Date.now()-LAB.pxAt<15000)return;LAB.pxAt=Date.now();
-  fetch('/api/lab/prices',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){LAB.px=j;if(typeof overlayPx==='function')overlayPx();if(ui.tab==='charts')chStrip()}).catch(function(){});
+  fetch('/api/lab/prices',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){if(!LAB.px&&j.some(function(q){return q.err}))LAB.pxAt=Date.now()-12000;   /* first answer may be partial: ask again soon */
+    LAB.px=j;if(typeof overlayPx==='function')overlayPx();if(ui.tab==='charts')chStrip()}).catch(function(){});
 }
 function chStrip(){
   var el=$('#chstrip');if(!el||!LAB.px)return;
@@ -241,7 +248,7 @@ function chPaint(force){
     var n=C.data.candles.length,bars=Math.max(50,Math.min(160,Math.round(host.clientWidth/6)));
     chObj.chart.timeScale().setVisibleLogicalRange(keep||{from:Math.max(0,n-bars),to:n+5});
   }else chDraw();
-  var inf=$('#chinfo');if(inf)inf.textContent=(C.data.name||C.sym)+' · '+(C.data.open?'market open':'market closed')+' · '+(C.data.src||'')+' · updated '+new Date().toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
+  var inf=$('#chinfo');if(inf)inf.textContent=(C.data.name||C.sym)+' · '+(C.data.open?'market open':'market closed')+' · '+(C.data.src||'')+(C.cached?' · saved copy, updating…':' · updated '+new Date().toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}));
 }
 /* full screen is a fixed overlay (works in an installed web app); the phone's Back button leaves it */
 function chFull(on){
@@ -279,8 +286,8 @@ document.addEventListener('click',function(e){
   if((b=t.closest('[data-llm]'))){llmSet(b.getAttribute('data-llm')==='pause');return}
   if((b=t.closest('[data-chpick]'))){chPick(b.getAttribute('data-chpick'));return}
   if((b=t.closest('[data-labmk]'))){LAB.mk=b.getAttribute('data-labmk');labPaint();return}
-  if((b=t.closest('[data-chsym]'))){LAB.ch.sym=b.getAttribute('data-chsym');LAB.ch.data=null;chStrip();chPaint(true);chLoad(true);return}
-  if((b=t.closest('[data-chtf]'))){LAB.ch.tf=b.getAttribute('data-chtf');LAB.ch.data=null;chSave();[].forEach.call(document.querySelectorAll('[data-chtf]'),function(x){x.classList.toggle('on',x===b)});chPaint(true);chLoad(true);return}
+  if((b=t.closest('[data-chsym]'))){LAB.ch.sym=b.getAttribute('data-chsym');chShowCached();chStrip();chPaint(true);chLoad(true);return}
+  if((b=t.closest('[data-chtf]'))){LAB.ch.tf=b.getAttribute('data-chtf');chShowCached();chSave();[].forEach.call(document.querySelectorAll('[data-chtf]'),function(x){x.classList.toggle('on',x===b)});chPaint(true);chLoad(true);return}
   if((b=t.closest('[data-chind]'))){var k=b.getAttribute('data-chind'),I=LAB.ch.ind;I[k]=!I[k];b.classList.toggle('on',I[k]);b.setAttribute('aria-pressed',I[k]);chSave();chPaint(false);return}
   if(t.closest('#chindbtn')){LAB.ch.panel=!LAB.ch.panel;var ib=$('#chindbtn');ib.classList.toggle('on',LAB.ch.panel);ib.setAttribute('aria-expanded',LAB.ch.panel);$('#chpanel').classList.toggle('on',LAB.ch.panel);return}
   if(t.closest('#chfull')){if(LAB.ch.full)chFullExit();else chFull(true);return}
@@ -292,7 +299,7 @@ setInterval(function(){if(ui.tab==='lab'||ui.tab==='charts'||ui.tab==='bot')labT
 /* ---- chart search: any symbol Yahoo or Coinbase knows opens on demand (the bots trade a short watchlist; charts are free to open) ---- */
 var CHS={t:null,q:''};
 function chPick(sym){
-  LAB.ch.sym=sym;LAB.ch.data=null;var r=$('#chres');if(r)r.innerHTML='';var i=$('#chsearch');if(i)i.value='';chPaint(true);chLoad(true);try{chStrip(true)}catch(e){}
+  LAB.ch.sym=sym;chShowCached();var r=$('#chres');if(r)r.innerHTML='';var i=$('#chsearch');if(i)i.value='';chPaint(true);chLoad(true);try{chStrip(true)}catch(e){}
 }
 document.addEventListener('input',function(e){
   if(!e.target||e.target.id!=='chsearch')return;var q=e.target.value.trim();CHS.q=q;clearTimeout(CHS.t);var r=$('#chres');

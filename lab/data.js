@@ -82,10 +82,10 @@ function cached(key, ttl, fn) { const c = cache.get(key), now = Date.now(); if (
 
 /* Upstox is the primary source for Indian instruments when UPSTOX_TOKEN is set (exchange data, no Yahoo rate limits). Historical part cached; only today's intraday call repeats. */
 let UPXERR = null; const upxHist = new Map();
-async function upxRecent(sym, tf) {
+async function upxRecent(sym, tf, pri) {
   const key = UPX.keyFor(sym), M = { '1m': ['minutes', 1, 3], '5m': ['minutes', 5, 6], '15m': ['minutes', 15, 12], '1h': ['hours', 1, 45], '1d': ['days', 1, 400] }[tf], ck = key + '|' + tf, c = upxHist.get(ck), now = Date.now();
-  let hist; if (c && now - c.at < (tf === '1d' ? 3600e3 : 600e3)) hist = c.cs; else { hist = await UPX.candlesRange(key, M[0], M[1], now - M[2] * 86400e3, now - 86400e3); upxHist.set(ck, { at: now, cs: hist }); }
-  let today = []; try { today = await UPX.intradayToday(key, tf === '1d' ? 'days' : M[0], M[1]); } catch (e) { /* closed / holiday */ }
+  let hist; if (c && now - c.at < (tf === '1d' ? 3600e3 : 600e3)) hist = c.cs; else { hist = await UPX.candlesRange(key, M[0], M[1], now - M[2] * 86400e3, now - 86400e3, pri); upxHist.set(ck, { at: now, cs: hist }); }
+  let today = []; try { today = await UPX.intradayToday(key, tf === '1d' ? 'days' : M[0], M[1], pri); } catch (e) { /* closed / holiday */ }
   const seen = new Set(); return hist.concat(today).sort((a, b) => a.t - b.t).filter(b => !seen.has(b.t) && seen.add(b.t));
 }
 const upxErr = () => UPXERR;
@@ -120,13 +120,13 @@ async function chartOlder(sym, tf, before) {
   return { candles: [], done: true };
 }
 /* candles(sym, tf) -> { candles:[{t,o,h,l,c,v}], meta, src } ; the last candle may be still forming (see closedCount) */
-async function candles(sym, tf, ttlMs) {
+async function candles(sym, tf, ttlMs, pri) {
   tf = TF[tf] ? tf : '15m'; const m = inst(sym);
   return cached(sym + '|' + tf, ttlMs == null ? 25000 : ttlMs, async () => {
     let r, src = m.src;
     if (m.src === 'coinbase') { try { const x = await CF.candles(sym, tf); r = { candles: x.candles, meta: {} }; src = x.src; } catch (e) { r = await yahooCandles(sym, tf); src = 'yahoo'; } }
-    else if (m.src === 'upstox') { r = { candles: await upxRecent(sym, tf), meta: {} }; src = 'upstox'; }
-    else if (m.book === 'IN' && UPX.configured() && UPX.keyFor(sym)) { try { const cs = await upxRecent(sym, tf); if (cs.length < 20) throw new Error('too few Upstox candles'); r = { candles: cs, meta: {} }; src = 'upstox'; } catch (e) { UPXERR = e.message; r = await yahooCandles(sym, tf); src = 'yahoo'; } }
+    else if (m.src === 'upstox') { r = { candles: await upxRecent(sym, tf, pri), meta: {} }; src = 'upstox'; }
+    else if (m.book === 'IN' && UPX.configured() && UPX.keyFor(sym)) { try { const cs = await upxRecent(sym, tf, pri); if (cs.length < 20) throw new Error('too few Upstox candles'); r = { candles: cs, meta: {} }; src = 'upstox'; } catch (e) { UPXERR = e.message; r = await yahooCandles(sym, tf); src = 'yahoo'; } }
     else r = await yahooCandles(sym, tf);
     return { candles: r.candles, meta: r.meta, src, tf };
   });
@@ -145,7 +145,7 @@ async function history15(sym, days) {
   }
   if (m.book === 'IN' && UPX.configured() && UPX.keyFor(sym)) {
     try { const s = await HIST.stored15(UPX.keyFor(sym), days); if (s && s.length > 300) return s; } catch (e) { UPXERR = e.message; }   // the database copy saves re-downloading years
-    const cs = await UPX.candlesRange(UPX.keyFor(sym), 'minutes', 15, Date.now() - days * 86400e3, Date.now()); if (cs.length > 300) return cs; }
+    const cs = await UPX.candlesRange(UPX.keyFor(sym), 'minutes', 15, Date.now() - days * 86400e3, Date.now(), 0); if (cs.length > 300) return cs; }
   const j = await ygate(YH + encodeURIComponent(sym) + '?range=' + Math.min(days, 59) + 'd&interval=15m&includePrePost=false', { ttl: 6 * 3600e3, pri: 0, ms: 30000 });
   const r = j.chart && j.chart.result && j.chart.result[0]; if (!r || !r.timestamp) throw new Error('no history for ' + sym);
   const q = r.indicators.quote[0], out = []; r.timestamp.forEach((t, i) => { if (q.open[i] == null || q.close[i] == null || q.high[i] == null || q.low[i] == null) return; out.push({ t, o: q.open[i], h: q.high[i], l: q.low[i], c: q.close[i], v: q.volume ? (q.volume[i] || 0) : 0 }); });
@@ -155,7 +155,7 @@ async function history15(sym, days) {
 /* number of fully closed bars at `now` (a bar is closed when its end time has passed) */
 function closedBars(cs, tf, now) { const s = TF[tf].s, n = Math.floor((now || Date.now()) / 1000); let k = cs.length; while (k > 0 && cs[k - 1].t + s > n) k--; return cs.slice(0, k); }
 async function quote(sym, slow) {   // slow = chart-only symbols: longer cache so a wide watchlist cannot starve the bots of Yahoo capacity
-  const m = inst(sym), [d, i] = await Promise.all([candles(sym, '1d', slow ? 600000 : 120000).catch(() => null), candles(sym, '15m', slow ? 120000 : 30000).catch(() => null)]);
+  const m = inst(sym), [d, i] = await Promise.all([candles(sym, '1d', slow ? 600000 : 120000, slow ? 0 : 1).catch(() => null), candles(sym, '15m', slow ? 120000 : 30000, slow ? 0 : 1).catch(() => null)]);
   const last = i && i.candles.length ? i.candles[i.candles.length - 1] : (d && d.candles.length ? d.candles[d.candles.length - 1] : null);
   if (!last) throw new Error('no quote for ' + sym);
   let prev = null;

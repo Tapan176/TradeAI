@@ -369,7 +369,8 @@ function chApplyLive(){
   var C=LAB.ch,lv=LAB.live&&LAB.live[C.sym];if(!lv||!liveFresh()||!C.data||!C.data.candles||!C.data.candles.length||(C.data.tf&&C.data.tf!==C.tf))return;
   var step={'1m':60,'5m':300,'15m':900,'1h':3600,'1d':86400}[C.tf];if(!step)return;
   var cs=C.data.candles,last=cs[cs.length-1],p=lv.p,k=Math.floor(((Date.now()+(C.skew||0))/1000-last.t)/step);
-  if(k<=0){last.c=p;if(p>last.h)last.h=p;if(p<last.l)last.l=p}
+  if(k<=0){if(p===last.c)return;   /* nothing moved: do not redraw thousands of candles every second */
+    last.c=p;if(p>last.h)last.h=p;if(p<last.l)last.l=p}
   else if(k<=3)cs.push({t:last.t+k*step,o:last.c,h:Math.max(last.c,p),l:Math.min(last.c,p),c:p,v:0});
   else{if(ui.tab==='charts'&&Date.now()-(C.staleAt||0)>15000){C.staleAt=Date.now();chLoad(false)}return}   /* the history is behind: fetch it again instead of leaving the chart frozen */
   if(ui.tab==='charts'&&chObj&&chObj.view===C.sym+'|'+C.tf){try{chDraw()}catch(e){}}
@@ -713,12 +714,13 @@ try{var cp=JSON.parse(localStorage.getItem('paperbot4:chain')||'{}');if(typeof c
 (function(){var s=document.createElement('style');s.textContent=['.ocbar{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}.ocbar select,.ocbar input,.ocbar button{min-height:40px;font:inherit;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);padding:6px 10px}.ocbar input{width:110px;text-transform:uppercase;font-size:16px}.ocbar input::placeholder{text-transform:none}.ocbar button.on{background:var(--chip);border-color:var(--ink2)}',
 '.octw{overflow:auto;max-height:70vh;border:1px solid var(--line);border-radius:12px}.oct{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:12.5px}.oct th{position:sticky;top:0;background:var(--surface,var(--bg));color:var(--ink2);font-weight:600;font-size:11px;padding:7px 4px;text-align:right;z-index:1}.oct td{padding:7px 4px;text-align:right;border-top:1px solid var(--line);white-space:nowrap}.oct .k{text-align:center;font-weight:700;background:var(--chip)}.oct td small{display:block;font-size:10.5px;color:var(--ink2)}.oct td.itm{background:color-mix(in srgb,var(--ink2) 10%,transparent)}.oct tr.atm td{border-top:2px solid #22d3ee}.oct td[data-ock]{cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}'].join('');document.head.appendChild(s)})();
 function ocSave(){try{localStorage.setItem('paperbot4:chain',JSON.stringify({u:CHN.u,view:CHN.view}))}catch(e){}}
+var OCC={};   /* chains seen in the last half minute are shown at once, with their time, while the fresh one loads */
 function ocLoad(force){
-  var want=CHN.u+'|'+CHN.e+'|'+CHN.all;if(CHN.busy||(!force&&CHN.want===want&&Date.now()-CHN.at<3000))return;CHN.busy=true;CHN.want=want;
+  var want=CHN.u+'|'+CHN.e+'|'+CHN.all;if(CHN.busy===want||(!force&&CHN.want===want&&Date.now()-CHN.at<3000))return;var seq=CHN.seq=(CHN.seq||0)+1;CHN.busy=want;CHN.want=want;
   fetch('/api/optionchain?u='+encodeURIComponent(CHN.u)+'&e='+CHN.e+(CHN.all?'&all=1':''),{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
-    CHN.busy=false;CHN.at=Date.now();if(want!==CHN.u+'|'+CHN.e+'|'+CHN.all)return ocLoad(true);
-    if(j.error){CHN.err=j.error;if(CHN.d&&CHN.d.underlying!==CHN.u)CHN.d=null}else{CHN.err=null;CHN.d=j}if(ui.tab==='chain')ocPaint()
-  }).catch(function(){CHN.busy=false;CHN.at=Date.now();CHN.err='No reply from the server.';if(ui.tab==='chain')ocPaint()});
+    if(seq!==CHN.seq)return;CHN.busy=false;CHN.cached=false;CHN.at=Date.now();if(want!==CHN.u+'|'+CHN.e+'|'+CHN.all)return ocLoad(true);
+    if(j.error){CHN.err=j.error;if(CHN.d&&CHN.d.underlying!==CHN.u)CHN.d=null}else{CHN.err=null;CHN.d=j;OCC[want]={d:j,at:Date.now()}}if(ui.tab==='chain')ocPaint()
+  }).catch(function(){if(seq!==CHN.seq)return;CHN.busy=false;CHN.at=Date.now();CHN.err='No reply from the server.';if(ui.tab==='chain')ocPaint()});
 }
 function ocQty(v){return !v?'–':v>=1e7?(v/1e7).toFixed(2)+'Cr':v>=1e5?(v/1e5).toFixed(1)+'L':v>=1e3?(v/1e3).toFixed(1)+'k':String(Math.round(v))}
 function ocCell(side,kind,itm){
@@ -743,7 +745,7 @@ function ocPaint(){
   else{
     var g=CHN.view==='greeks',cols=g?['vega','theta','delta','ltp']:['oi','iv','ltp'],pcols=cols.slice().reverse(),name={oi:'OI',iv:'IV',ltp:'LTP',delta:'Delta',theta:'Theta',vega:'Vega'};
     var atm=null;d.rows.forEach(function(r){if(atm==null||Math.abs(r.k-d.spot)<Math.abs(atm-d.spot))atm=r.k});
-    h+='<div class="sub" style="margin-bottom:6px">'+(d.commodity?esc(d.spotName)+' ':'Spot ')+'<b>'+num(d.spot,2)+'</b>'+(d.commodity&&d.lot?' · lot '+d.lot:'')+' · expiry '+esc(d.expiry)+(d.pcr!=null?' · put/call OI '+d.pcr.toFixed(2):'')+' · '+(d.marketOpen?'live, updated ':'market closed, last prices as of ')+new Date(d.at).toLocaleTimeString('en-IN',{hour12:false})+'</div>';
+    h+='<div class="sub" style="margin-bottom:6px">'+(d.commodity?esc(d.spotName)+' ':'Spot ')+'<b>'+num(d.spot,2)+'</b>'+(d.commodity&&d.lot?' · lot '+d.lot:'')+' · expiry '+esc(d.expiry)+(d.pcr!=null?' · put/call OI '+d.pcr.toFixed(2):'')+' · '+(CHN.cached?'saved copy, updating… from ':d.marketOpen?'live, updated ':'market closed, last prices as of ')+new Date(d.at).toLocaleTimeString('en-IN',{hour12:false})+'</div>';
     h+='<div class="octw" id="octw"><table class="oct"><thead><tr>'+cols.map(function(c){return '<th>CE '+name[c]+'</th>'}).join('')+'<th style="text-align:center">Strike</th>'+pcols.map(function(c){return '<th>PE '+name[c]+'</th>'}).join('')+'</tr></thead><tbody>'+
       d.rows.map(function(r){return '<tr'+(r.k===atm?' class="atm" id="ocatm"':'')+'>'+cols.map(function(c){return ocCell(r.ce,c,r.k<d.spot)}).join('')+'<td class="k">'+num(r.k,0)+'</td>'+pcols.map(function(c){return ocCell(r.pe,c,r.k>d.spot)}).join('')+'</tr>'}).join('')+'</tbody></table></div>'+
       '<div class="hint" style="margin-top:6px">Showing '+d.rows.length+' of '+d.totalStrikes+' strikes. CE = call, PE = put; shaded cells are in the money. Tap a price to paper trade it or open its chart. '+(d.note?esc(d.note)+' ':'')+'Source: Upstox.</div>';
@@ -756,7 +758,7 @@ function ocPaint(){
 }
 function chainTab(){if(!$('#ocroot')){$('#view').innerHTML='<div id="ocroot"></div>';CHN.scrolled='';ocPaint()}ocLoad(false)}
 setInterval(function(){if(ui.tab==='chain'&&!document.hidden)ocLoad(false)},1500);
-function ocPick(u){u=String(u||'').trim().toUpperCase();if(!u)return;CHN.u=u;CHN.e='';CHN.d=null;CHN.err=null;ocSave();ocPaint();ocLoad(true)}
+function ocPick(u){u=String(u||'').trim().toUpperCase();if(!u)return;CHN.u=u;CHN.e='';var h=OCC[u+'||'+CHN.all];CHN.d=h&&Date.now()-h.at<30000?h.d:null;CHN.cached=!!CHN.d;CHN.err=null;ocSave();ocPaint();ocLoad(true)}
 document.addEventListener('change',function(e){var t=e.target;if(!t)return;if(t.id==='ocu'){t.blur();ocPick(t.value)}else if(t.id==='oce'){CHN.e=t.value;t.blur();ocLoad(true)}});
 document.addEventListener('keydown',function(e){if(e.target&&e.target.id==='ocs'&&e.key==='Enter'){var v=e.target.value;e.target.blur();ocPick(v)}});
 document.addEventListener('click',function(e){var t=e.target,x;if(!t.closest||ui.tab!=='chain')return;
