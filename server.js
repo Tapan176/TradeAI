@@ -119,30 +119,6 @@ async function vaultStates(why) {   // slot snapshots into the GitHub vault: inf
 
 /* ---------- feeds (NOT testable from the build sandbox: market-data hosts were blocked there) ---------- */
 const feeds = {
-  async yahooHistory() {
-    const out = {}, today = istNow().date;
-    for (const id of Object.keys(IN_SYMS)) {
-      const j = await jget(YH + IN_SYMS[id] + '?range=2y&interval=1d');
-      const r = j.chart.result[0], q = r.indicators.quote[0], bars = [];
-      r.timestamp.forEach((t, i) => {
-        const date = new Date(t * 1000 + 5.5 * 3600e3).toISOString().slice(0, 10);
-        if (date >= today || q.open[i] == null || q.close[i] == null) return;
-        bars.push({ o: q.open[i], h: q.high[i], l: q.low[i], c: q.close[i] });
-      });
-      out[id] = bars;
-    }
-    return out;
-  },
-  async yahooPrices() {
-    const out = {}, today = istNow().date; let fresh = 0;
-    await Promise.all(Object.keys(IN_SYMS).map(async id => {
-      const m = (await jget(YH + IN_SYMS[id] + '?range=1d&interval=1d')).chart.result[0].meta;
-      out[id] = +m.regularMarketPrice;
-      if (new Date(m.regularMarketTime * 1000 + 5.5 * 3600e3).toISOString().slice(0, 10) === today) fresh++;
-    }));
-    return { px: out, fresh: fresh >= Math.ceil(Object.keys(IN_SYMS).length / 2) };
-  },
-
   /* NSE public index feed (free, no key): https://www.nseindia.in/api/allIndices — all NSE indices, live intraday `last` + previousClose.
      NSE wants a browser-like UA + session cookie from the home page; we bootstrap one and retry the other host on failure. */
   async nseIndices() {
@@ -229,6 +205,51 @@ const feeds = {
   }
 };
 
+/* ---------- India stocks and ETFs: Upstox first, Yahoo only when Upstox cannot answer ---------- */
+const istDay = ms => new Date(ms + 19800e3).toISOString().slice(0, 10);
+const YAHOO_MAX_AGE = 20 * 60e3, YAHOO_BULK_GAP = 5 * 60e3, yahooBulkAt = {};
+/* ids are NSE symbols. Only prices traded today are returned. One Upstox request covers the whole list; Yahoo is asked only for what
+ * Upstox did not answer, and a Yahoo price older than 20 minutes is refused: after a rate limit it can serve a copy hours old, which
+ * must never move a stop. `answered` counts symbols that got any reply, so a holiday is told apart from a broken feed. */
+async function indiaQuotes(who, ids) {
+  const today = istNow().date, px = {}, got = new Set(); let upstox = 0, yahoo = 0, waiting = false;
+  if (UPX.configured()) {
+    const keys = ids.map(id => UPX.SYM2KEY[String(id).toUpperCase()]);
+    try {
+      const q = await UPX.fullQuotes(keys.filter(Boolean), 1);
+      ids.forEach((id, i) => { const x = keys[i] && q[keys[i]]; if (!x || !(x.ltp > 0) || !(x.ltt > 0)) return; got.add(id); if (istDay(x.ltt) === today) { px[id] = x.ltp; upstox++; } });
+      feeds._stockErr = null;
+    } catch (e) { feeds._stockErr = e.message; }
+  }
+  const rest = ids.filter(id => !got.has(id));
+  waiting = rest.length > 8 && Date.now() - (yahooBulkAt[who] || 0) < YAHOO_BULK_GAP;
+  // a few missing symbols are cheap to ask for; the whole list is not, so Yahoo gets that at most every five minutes
+  if (rest.length && (rest.length <= 8 || Date.now() - (yahooBulkAt[who] || 0) >= YAHOO_BULK_GAP)) {
+    if (rest.length > 8) yahooBulkAt[who] = Date.now();
+    await pool(rest, 6, async id => {
+      const m = (await feeds.yahooBars(id + '.NS', '1d')).meta, p = +m.regularMarketPrice, t = m.regularMarketTime * 1000; if (!(p > 0)) return;
+      got.add(id); if (istDay(t) === today && Date.now() - t <= YAHOO_MAX_AGE) { px[id] = p; yahoo++; }
+    });
+  }
+  const source = yahoo ? (upstox ? 'Upstox, ' + yahoo + ' from Yahoo' : 'Yahoo (Upstox unavailable)') : 'Upstox';
+  return { px, waiting, answered: got.size, count: upstox + yahoo, source, name: upstox >= yahoo ? 'upstox' : 'yahoo' };
+}
+/* finished daily bars for a new or reset account. Upstox history is split-adjusted but a demerger still shows as a huge overnight
+ * drop; such a symbol, or one Upstox cannot supply, is taken from Yahoo. */
+async function indiaDaily(id) {
+  const today = istNow().date, key = UPX.configured() && UPX.SYM2KEY[String(id).toUpperCase()];
+  if (key) {
+    try {
+      const cs = await UPX.candlesRange(key, 'days', 1, Date.now() - 750 * 86400e3, Date.now() - 86400e3, 1);
+      const done = cs.filter(b => istDay(b.t * 1000) < today), broken = done.some((b, i) => i && Math.abs(b.o / done[i - 1].c - 1) > 0.3);
+      if (done.length >= 210 && !broken) return { bars: done.map(b => ({ o: b.o, h: b.h, l: b.l, c: b.c })), src: 'upstox' };
+    } catch (e) { feeds._stockErr = e.message; }
+  }
+  const y = await feeds.yahooBars(id + '.NS', '2y'), bars = y.bars.filter((b, i) => istDay(y.dates[i] * 1000) < today);
+  return { bars, src: 'yahoo' };
+}
+const istTime = () => new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) + ' IST';
+
 /* ---------- practice data ---------- */
 let REPLAY = null;
 function loadReplay() {
@@ -291,23 +312,25 @@ async function freshStart(n) {
 async function initIndia(sl, fresh) {
   const saved = fresh ? null : await restore('india');
   if (saved && saved.v === 2) { sl.bot = PB.restoreBot(saved); sl.bot.state.cfg.adaptive = LEARN; return; }
-  let hist; try { hist = await feeds.yahooHistory(); } catch (e) { sl.note = 'Yahoo unavailable: ' + e.message; return; }
-  if (!Object.keys(hist).every(k => hist[k].length >= 210)) { sl.note = 'Yahoo returned too little history'; return; }
+  const ids = Object.keys(IN_SYMS), got = await pool(ids, 3, indiaDaily), hist = {};
+  ids.forEach((id, i) => { if (got[i]) hist[id] = got[i].bars; });
+  if (!ids.every(k => hist[k] && hist[k].length >= 210)) { sl.note = 'too little price history from Upstox and Yahoo'; return; }
   const cfg = Object.assign({}, PB.PRESETS.india, { adaptive: LEARN, startBalance: sl.startAmount || +process.env.START_BALANCE_INDIA || 100000, warmupCandles: 260 });
   const warm = (LIVE_WARM && slots.practice && slots.practice.bot) ? slots.practice.bot.exportLearn() : null;
   sl.bot = PB.createBot({ cfg, history: hist, warm });
-  sl.bot.state.feed = { mode: 'live', name: 'yahoo', note: 'live Yahoo Finance · NSE ETFs · daily bars' + (warm ? ' · warm-started from practice' : '') };
+  sl.bot.state.feed = { mode: 'live', name: 'upstox', note: 'live NSE ETFs · daily bars' + (warm ? ' · warm-started from practice' : '') };
   sl.bot.state.candleIdx = cfg.warmupCandles;
 }
 async function tickIndia(sl) {
   const b = sl.bot, t = istNow(), open = marketOpen(t);
   if (!open) { b.state.feed.note = 'NSE closed (09:15–15:30 IST, Mon–Fri) — bot idle, state saved'; return; }
-  const q = await feeds.yahooPrices();
-  if (!q.fresh) { b.state.feed.note = 'no fresh quote today (holiday or stale feed) — bot idle'; return; }
+  const q = await indiaQuotes('india', Object.keys(IN_SYMS));
+  if (!q.answered) throw new Error('no ETF prices from Upstox or Yahoo');
+  if (q.count < Math.ceil(Object.keys(IN_SYMS).length / 2)) { b.state.feed.note = 'no fresh quote today (holiday or stale feed) — bot idle'; return; }
   const closing = t.mins >= 920 && b.state.lastClosed !== t.date;   // evaluate ~15:20 IST, fill near the close
   b.step(1, { prices: q.px, newCandle: closing });
   if (closing) b.state.lastClosed = t.date;
-  b.state.feed.note = 'live Yahoo Finance · NSE ETFs · daily bars'; sl.lastPollOk = Date.now(); sl.failStreak = 0;
+  b.state.feed.name = q.name; b.state.feed.note = 'LIVE ' + q.source + ' · NSE ETFs · daily bars · ' + istTime(); sl.lastPollOk = Date.now(); sl.failStreak = 0;
 }
 
 
@@ -391,26 +414,33 @@ async function pool(items, n, fn) { const out = new Array(items.length); let i =
 async function initStocks(sl, fresh) {
   const D = STOCK_DEFS[sl.name], saved = fresh ? null : await restore(sl.name);
   if (saved && saved.v === 2) { sl.bot = PB.restoreBot(saved); sl.bot.state.cfg.adaptive = LEARN; return; }
-  const got = await pool(D.syms, 6, id => feeds.yahooBars(D.yh(id), '2y'));
+  const india = sl.name === 'instocks', got = await pool(D.syms, 6, id => india ? indiaDaily(id) : feeds.yahooBars(D.yh(id), '2y'));
   const hist = {}; D.syms.forEach((id, i) => { if (got[i] && got[i].bars.length >= 210) hist[id] = got[i].bars.slice(-300); });
   const ids = Object.keys(hist);
-  if (ids.length < 5) { sl.note = 'Yahoo returned history for only ' + ids.length + '/' + D.syms.length + ' symbols (blocked or rate-limited)'; return; }
+  if (ids.length < 5) { sl.note = (india ? 'Upstox and Yahoo' : 'Yahoo') + ' returned history for only ' + ids.length + '/' + D.syms.length + ' symbols (blocked or rate-limited)'; return; }
   const cfg = Object.assign({}, PB.PRESETS.indices, { scanLib: true, currency: D.cur, integerQty: D.integer, startBalance: sl.startAmount || D.start, feeRate: D.fee, slippage: 0.0005, adaptive: LEARN, cashYieldPa: 0.04, maxConsecLosses: 999, cooldownCandles: 3 }, D.cfg,
     { symbols: ids.map(id => ({ id, price: 1, vol: 0.015 })), warmupCandles: 250 });
   sl.bot = PB.createBot({ seed: 21, cfg, history: hist });
-  sl.bot.state.feed = { mode: 'live', name: 'yahoo', note: 'live Yahoo Finance · ' + ids.length + ' stocks (' + (D.syms.length - ids.length) + ' skipped: no data) · daily bars' };
+  sl.bot.state.feed = { mode: 'live', name: india ? 'upstox' : 'yahoo', note: (india ? 'live NSE · ' : 'live Yahoo Finance · ') + ids.length + ' stocks (' + (D.syms.length - ids.length) + ' skipped: no data) · daily bars' };
   sl.bot.state.candleIdx = 250;
 }
 async function tickStocks(sl) {
   const D = STOCK_DEFS[sl.name], b = sl.bot, t = localClock(D.tz), open = FORCE_OPEN || (t.day >= 1 && t.day <= 5 && t.mins >= D.open && t.mins <= D.close);
   if (!open) { b.state.feed.note = 'market closed (' + D.tz + ' ' + Math.floor(D.open / 60) + ':' + String(D.open % 60).padStart(2, '0') + '–' + Math.floor(D.close / 60) + ':00, Mon–Fri) — bot idle, state saved'; return; }
-  const ids = Object.keys(b.state.symbols), px = {}; let fresh = 0;
-  await pool(ids, 6, async id => { const m = (await feeds.yahooBars(D.yh(id), '1d')).meta; px[id] = +m.regularMarketPrice; const d = new Date(m.regularMarketTime * 1000).toLocaleDateString('en-CA', { timeZone: D.tz }); if (d === t.date) fresh++; });
-  if (Object.keys(px).length < ids.length / 2) throw new Error('only ' + Object.keys(px).length + '/' + ids.length + ' quotes returned');
-  if (fresh < ids.length / 3 && !FORCE_OPEN) { b.state.feed.note = 'no fresh quotes today (holiday or stale feed) — bot idle'; return; }
+  const ids = Object.keys(b.state.symbols), india = sl.name === 'instocks'; let px = {}, fresh = 0, answered = 0, q = null;
+  if (india) { q = await indiaQuotes(sl.name, ids);
+    if (q.waiting && q.answered < ids.length / 2) { b.state.feed.note = 'Upstox is not answering; Yahoo is asked at most every 5 minutes — bot waiting'; return; }
+    px = q.px; fresh = q.count; answered = q.answered; }
+  else {
+    await pool(ids, 6, async id => { const m = (await feeds.yahooBars(D.yh(id), '1d')).meta; px[id] = +m.regularMarketPrice; const d = new Date(m.regularMarketTime * 1000).toLocaleDateString('en-CA', { timeZone: D.tz }); if (d === t.date) fresh++; });
+    answered = Object.keys(px).length;
+  }
+  if (answered < ids.length / 2) throw new Error('only ' + answered + '/' + ids.length + ' quotes returned');
+  if (fresh < ids.length / 3 && (india || !FORCE_OPEN)) { b.state.feed.note = 'no fresh quotes today (holiday or stale feed) — bot idle'; return; }
   const closing = (process.env.FORCE_EVAL === '1' || t.mins >= D.evalAt) && b.state.lastClosed !== t.date;
   b.step(1, { prices: px, newCandle: closing }); if (closing) b.state.lastClosed = t.date;
-  b.state.feed.note = 'LIVE Yahoo · ' + ids.length + ' stocks · last update ' + new Date().toLocaleTimeString('en-GB', { timeZone: D.tz }) + ' (' + D.tz.split('/').pop().replace('_', ' ') + ')'; sl.lastPollOk = Date.now(); sl.failStreak = 0;
+  if (q) { b.state.feed.name = q.name; b.state.feed.note = 'LIVE ' + q.source + ' · ' + fresh + ' of ' + ids.length + ' stocks · ' + istTime(); }
+  else b.state.feed.note = 'LIVE Yahoo · ' + ids.length + ' stocks · last update ' + new Date().toLocaleTimeString('en-GB', { timeZone: D.tz }) + ' (' + D.tz.split('/').pop().replace('_', ' ') + ')'; sl.lastPollOk = Date.now(); sl.failStreak = 0;
 }
 
 async function initCrypto(sl, fresh) {
@@ -481,6 +511,8 @@ const DEFS = {
 
 async function loop(sl) {
   const def = DEFS[sl.name];
+  if (sl.busy) return;   // a slow fetch must not overlap the next poll
+  sl.busy = true;
   try {
     if (!sl.bot) { await def.init(sl, false); if (!sl.bot) return; }
     if (await freshStart(sl.name)) vaultStates('Fresh start ' + sl.name).catch(() => {});
@@ -491,7 +523,7 @@ async function loop(sl) {
   } catch (e) {
     sl.failStreak++; console.error(sl.name, e.message);
     if (sl.bot) sl.bot.state.feed.note = 'feed error (' + sl.failStreak + '): ' + e.message; else sl.note = 'error: ' + e.message;
-  }
+  } finally { sl.busy = false; }
   push(sl);
 }
 
@@ -881,7 +913,7 @@ const server = http.createServer(async (req, res) => {
       T('nse_indices (India indices, live)', async () => { const q = await feeds.nseIndices(); return { NIFTY_50: q.px.NIFTY_50, NIFTY_BANK: q.px.NIFTY_BANK, prevClose: q.prev.NIFTY_50, prevDate: q.prevDate, tradedToday: q.fresh }; }),
       T('nse option chain (F&O live prices)', async () => { const c = await feeds.nseChain('NIFTY'); const e = c.expiries[0], ks = Object.keys(c.rows[e]).map(Number).sort((a, b) => a - b), k = ks.reduce((a, b) => Math.abs(b - c.spot) < Math.abs(a - c.spot) ? b : a); return { spot: c.spot, expiries: c.expiries.slice(0, 3), atmStrike: k, ce: c.rows[e][k].ce, pe: c.rows[e][k].pe }; }),
       T('yahoo (stocks: India + global)', async () => { const a = await feeds.yahooBars('RELIANCE.NS', '5d'), b = await feeds.yahooBars('AAPL', '5d'); return { 'RELIANCE.NS': a.meta.regularMarketPrice, AAPL: b.meta.regularMarketPrice }; }),
-      T('yahoo (India ETFs)', async () => { const q = await feeds.yahooPrices(); return { px: q.px, freshToday: q.fresh }; }),
+      T('India stocks and ETFs (Upstox, Yahoo fallback)', async () => { const q = await indiaQuotes('feedtest', Object.keys(IN_SYMS)); return { px: q.px, tradedToday: q.count, source: q.source, upstoxError: feeds._stockErr || null }; }),
       T('coinbase (crypto)', async () => feeds.coinbasePrices()),
       T('kraken (crypto fallback)', async () => feeds.krakenPrices()),
       UPX.feedTest().catch(e => ({ feed: 'upstox', ok: false, error: 'probe failed' }))   // never throws by design; no message here in case it ever carried request details
@@ -1045,7 +1077,7 @@ function watchTrades() {
     let restarted = 0; for (const n of order) if (await freshStart(n)) restarted++;
     if (restarted) await vaultStates('Fresh start: ' + restarted + ' accounts');   // push at once: a restart must not bring the old state back
   })().catch(e => console.error('fresh start', e.message));
-  for (const n of order) setInterval(() => loop(slots[n]), n === 'manual' ? +process.env.MANUAL_POLL_MS || 3000 : n === 'practice' ? Math.max(2000, POLL / 2) : (n === 'nse' || n === 'fno') ? (+process.env.NSE_POLL_MS || 30000) : (n === 'instocks' || n === 'gstocks' || n === 'macro') ? (+process.env.STOCKS_POLL_MS || 300000) : POLL);
+  for (const n of order) setInterval(() => loop(slots[n]), n === 'manual' ? +process.env.MANUAL_POLL_MS || 3000 : n === 'practice' ? Math.max(2000, POLL / 2) : (n === 'nse' || n === 'fno') ? (+process.env.NSE_POLL_MS || 30000) : (n === 'instocks' && UPX.configured()) ? (+process.env.INDIA_POLL_MS || 30000) : (n === 'instocks' || n === 'gstocks' || n === 'macro') ? (+process.env.STOCKS_POLL_MS || 300000) : POLL);
   setInterval(saveAll, +process.env.SAVE_MS || 120000);
   HIST.start(historyKeys);
   setInterval(watchTrades, 5000);
